@@ -28,7 +28,7 @@ import { logout } from "@/services/AuthService";
 import Image from "next/image";
 
 /** Shown above Logout. Update this on every release. */
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.0.2";
 import { usePharmacyStore } from "@/store/pharmacyStore";
 import { useWarehouseStore } from "@/store/warehouseStore";
 import { useAccess } from "@/app/components/providers/AccessProvider";
@@ -415,7 +415,7 @@ const Sidebar = () => {
         </button>
 
         {/* App version — bump APP_VERSION on each release. */}
-        <span className="self-end px-[12px] text-[12px] font-normal text-pneutral-50/70 select-none">
+        <span className="self-start px-[12px] text-[12px] font-normal text-pneutral-50/70 select-none">
           V {APP_VERSION}
         </span>
       </div>
