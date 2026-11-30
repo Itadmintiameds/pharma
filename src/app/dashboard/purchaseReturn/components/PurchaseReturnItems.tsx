@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Info, Search } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Info, Search, X } from 'lucide-react'
 import Button from '@/app/components/common/Button'
 import Input from '@/app/components/common/Input'
+import Dropdown, { type DropdownOption } from '@/app/components/common/Dropdown'
 import { getPurchaseById } from '@/services/PurchaseServiceNew'
 import type { PurchaseData, PurchaseDetailsData } from '@/types/PurchaseData'
 import { formatMonthYear } from '@/utils/formatDate'
@@ -125,6 +126,30 @@ const buildProductItems = (
   })
 }
 
+/**
+ * Preset reasons for sending stock back to the supplier. The label itself is
+ * stored as the line's returnReason, so the view, reports and older free-text
+ * reasons all read the same way.
+ */
+const PRESET_REASONS = [
+  'Damaged',
+  'Expired',
+  'Near Expiry',
+  'Wrong Product Received',
+  'Excess Quantity',
+  'Quality Issue',
+  'Product Recalled',
+]
+
+// Not "OTHER": the shared Dropdown reserves that value for its own allowOther
+// mode and swallows the selection.
+const OTHER_REASON = 'OTHER_REASON'
+
+const RETURN_REASON_OPTIONS: DropdownOption[] = [
+  ...PRESET_REASONS.map((reason) => ({ label: reason, value: reason })),
+  { label: 'Other', value: OTHER_REASON },
+]
+
 const emptyEntry = (): ReturnEntry => ({
   selected: false,
   returnPurchaseQty: 0,
@@ -247,6 +272,13 @@ const ProductCard = ({
   const status = statusOf(item, entry.selected)
   const disabled = status === 'No Stock' || status === 'Fully Returned'
   const errors = validateEntry(item, entry)
+  // Set when "Other" is picked, before anything has been typed.
+  const [otherPicked, setOtherPicked] = useState(false)
+  // Derived as well as stored: a draft's saved reasons arrive after the cards
+  // mount, and one that isn't a preset (typed under "Other", or from before the
+  // list existed) has to reopen in the text input.
+  const isCustomReason =
+    otherPicked || (entry.returnReason !== '' && !PRESET_REASONS.includes(entry.returnReason))
   // Only "No Stock" mutes the whole card — "Fully Returned" is still live
   // information, it just has nothing left to return.
   const muted = status === 'No Stock'
@@ -349,16 +381,58 @@ const ProductCard = ({
           labelClassName="text-p3! font-medium!"
           containerClassName="flex-1"
         />
-        <Input
-          label="Return Reason"
-          sizeVariant="sm"
-          value={entry.returnReason}
-          onChange={(e) => onChange({ returnReason: e.target.value })}
-          disabled={disabled}
-          placeholder="Select reason"
-          labelClassName="text-p3! font-medium!"
-          containerClassName="flex-1"
-        />
+        {/* Picking "Other" turns this same field into a text input; whatever is
+            typed is saved as the line's returnReason, like a preset would be.
+            The ✕ inside it goes back to the list. */}
+        {isCustomReason ? (
+          <Input
+            label="Return Reason"
+            sizeVariant="sm"
+            value={entry.returnReason}
+            onChange={(e) => onChange({ returnReason: e.target.value })}
+            disabled={disabled}
+            placeholder="Enter reason"
+            maxLength={255}
+            autoFocus
+            rightIcon={
+              <button
+                type="button"
+                aria-label="Choose a reason from the list instead"
+                title="Choose from list"
+                disabled={disabled}
+                onClick={() => {
+                  setOtherPicked(false)
+                  onChange({ returnReason: '' })
+                }}
+                className="flex items-center text-pneutral-500 transition-colors hover:text-pneutral-900"
+              >
+                <X size={16} />
+              </button>
+            }
+            labelClassName="text-p3! font-medium!"
+            containerClassName="flex-1"
+          />
+        ) : (
+          // The combobox is pulled down to the 36px of the `sm` inputs beside it.
+          <Dropdown
+            label="Return Reason"
+            options={RETURN_REASON_OPTIONS}
+            value={entry.returnReason}
+            onChange={(value) => {
+              if (value === OTHER_REASON) {
+                setOtherPicked(true)
+                onChange({ returnReason: '' })
+              } else {
+                onChange({ returnReason: String(value ?? '') })
+              }
+            }}
+            disabled={disabled}
+            placeholder="Select reason"
+            menuStrategy="fixed"
+            className="flex-1 [&_[role=combobox]]:h-9 [&_[role=combobox]]:rounded-[4px] [&_[role=combobox]]:text-p3"
+            labelClassName="text-p3! font-medium!"
+          />
+        )}
       </div>
     </div>
   )

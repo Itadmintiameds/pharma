@@ -207,7 +207,8 @@ const CreateStockAdjustment = ({ initialDraft, onCancel, onReview }: CreateStock
       ? "receipt"
       : "purchase";
 
-  // The actual count can't exceed what came in of the selected batch
+  // The actual count can't exceed what was purchased of the selected batch
+  // (stock received through Warehouse Receipt is not capped)
   // Tagged with the batch it was fetched for, so a stale one is never applied
   const [limitResult, setLimitResult] = useState<{
     batchId: string;
