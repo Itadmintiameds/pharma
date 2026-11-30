@@ -203,14 +203,14 @@ const Navbar = ({ userRole }: NavbarProps) => {
               warehouse; the choice flips the control beside it and drives the
               access rules and the api client's location header. */}
           {canActAsWarehouse && (
-            <div className="flex items-center rounded-full bg-pneutral-100 p-[2px] text-[11px] font-medium select-none">
+            <div className="flex items-center rounded-full bg-secondary-50 border border-secondary-200 p-[2px] text-[11px] font-medium select-none">
               <button
                 type="button"
                 onClick={() => requestSwitch(false)}
                 className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
                   actingAsWarehouse
-                    ? "text-pneutral-500 hover:text-pneutral-700"
-                    : "bg-white text-pneutral-900 shadow-sm"
+                    ? "text-secondary-600 hover:text-secondary-800 hover:bg-secondary-100"
+                    : "bg-secondary-700 text-base-white shadow-sm"
                 }`}
               >
                 Pharmacy
@@ -220,8 +220,8 @@ const Navbar = ({ userRole }: NavbarProps) => {
                 onClick={() => requestSwitch(true)}
                 className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
                   actingAsWarehouse
-                    ? "bg-white text-pneutral-900 shadow-sm"
-                    : "text-pneutral-500 hover:text-pneutral-700"
+                    ? "bg-secondary-700 text-base-white shadow-sm"
+                    : "text-secondary-600 hover:text-secondary-800 hover:bg-secondary-100"
                 }`}
               >
                 Warehouse

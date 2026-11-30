@@ -1,8 +1,4 @@
 import { getAllPurchases } from "@/services/PurchaseServiceNew";
-import {
-  getDestinationDistributions,
-  getWarehouseDistribution,
-} from "@/services/WarehouseDistributionService";
 import { AdjustableBatch } from "./stockAdjustmentDraft";
 
 /**
@@ -26,26 +22,6 @@ const round2 = (value: number) => Number(value.toFixed(2));
 const sameText = (a?: string, b?: string) =>
   Boolean(a) && Boolean(b) && a!.trim().toLowerCase() === b!.trim().toLowerCase();
 
-/** Received quantities are stored in smallest units — summed over every received receipt. */
-const receivedThroughReceipts = async (batch: AdjustableBatch) => {
-  const receipts = (await getDestinationDistributions()).filter(
-    (receipt) => receipt.currentStatus === "STOCK_RECEIVED"
-  );
-  const details = await Promise.all(
-    receipts.map((receipt) => getWarehouseDistribution(receipt.warehouseDistributionId))
-  );
-
-  let smallestUnits = 0;
-  details.forEach((distribution) => {
-    (distribution?.lines ?? []).forEach((line) => {
-      if (line.batchId !== batch.batchId) return;
-      if (line.packagingId && batch.packagingId && line.packagingId !== batch.packagingId) return;
-      smallestUnits += Number(line.receivedQuantity) || 0;
-    });
-  });
-  return round2(smallestUnits / batch.unitContains);
-};
-
 /** Paid quantity is in purchase units; free stock may be entered in either unit. */
 const receivedThroughPurchases = async (batch: AdjustableBatch) => {
   const purchases = await getAllPurchases();
@@ -66,20 +42,16 @@ const receivedThroughPurchases = async (batch: AdjustableBatch) => {
   return round2(purchaseUnits);
 };
 
+/** Stock that came in through Warehouse Receipt is not capped — only purchased stock is. */
 export const fetchReceivedLimit = async (
   batch: AdjustableBatch,
   source: StockSource
-): Promise<ReceivedLimit> => ({
-  source,
-  quantity:
-    source === "receipt"
-      ? await receivedThroughReceipts(batch)
-      : await receivedThroughPurchases(batch),
-});
+): Promise<ReceivedLimit | null> =>
+  source === "receipt"
+    ? null
+    : { source, quantity: await receivedThroughPurchases(batch) };
 
 export const receivedLimitError = (limit: ReceivedLimit, unit: string) => {
   const qty = unit ? `${limit.quantity} ${unit}` : String(limit.quantity);
-  return limit.source === "receipt"
-    ? `Cannot exceed ${qty} received through Warehouse Receipt.`
-    : `Cannot exceed ${qty} purchased for this batch.`;
+  return `Cannot exceed ${qty} purchased for this batch.`;
 };
