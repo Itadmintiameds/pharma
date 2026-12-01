@@ -1,7 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import Image from "next/image";
 import clsx from "clsx";
+import { showToast } from "@/app/components/common/Toast";
+import PaymentSummary from "@/app/dashboard/salesBilling/components/PaymentSummary";
+import { loadSavedBill, type SavedBillView } from "@/app/dashboard/salesBilling/savedBill";
 import Input from "@/app/components/common/Input";
 import Dropdown from "@/app/components/common/Dropdown";
 import { getBillSummary } from "@/services/FinancialReportService";
@@ -58,7 +62,11 @@ const NUMBER_FILTERS = [
 
 const SEARCH_ICON = <Image src="/Reports/MagnifyingGlass.svg" alt="" width={20} height={20} />;
 
-const COLUMNS: ReportColumn<BillSummaryRow>[] = [
+/** The bill table's columns; a click on a bill number opens that bill's invoice. */
+const buildColumns = (
+  onOpenBill: (row: BillSummaryRow) => void,
+  openingBillId: number | null,
+): ReportColumn<BillSummaryRow>[] => [
   {
     key: "pharmacy",
     header: "Pharmacy",
@@ -83,7 +91,20 @@ const COLUMNS: ReportColumn<BillSummaryRow>[] = [
     header: "Bill No.",
     className: "min-w-[133px]",
     cell: (row) => (
-      <span className="font-semibold whitespace-nowrap text-primary-800">{row.billNo}</span>
+      <button
+        type="button"
+        title="View invoice"
+        aria-label={`View invoice ${row.billNo}`}
+        // One at a time: a second click while a bill is loading would race it.
+        disabled={openingBillId !== null}
+        onClick={() => onOpenBill(row)}
+        className={clsx(
+          "font-semibold whitespace-nowrap text-primary-800 underline-offset-2 hover:underline disabled:cursor-wait",
+          openingBillId === row.billingId && "opacity-60",
+        )}
+      >
+        {row.billNo}
+      </button>
     ),
   },
   {
@@ -185,9 +206,45 @@ export default function BillSummaryPage() {
     ...textFilterChips(applied, NUMBER_FILTERS, clearField),
   ];
 
+  // The bill whose invoice is open. The report stays mounted underneath it, so
+  // Back returns to the same filters, page and results.
+  const [openBill, setOpenBill] = useState<SavedBillView | null>(null);
+  const [openingBillId, setOpeningBillId] = useState<number | null>(null);
+
+  const openInvoice = async (row: BillSummaryRow) => {
+    setOpeningBillId(row.billingId);
+    try {
+      setOpenBill(await loadSavedBill(row.billingId));
+    } catch (err) {
+      showToast.error(err instanceof Error ? err.message : "Failed to fetch the bill.");
+    } finally {
+      setOpeningBillId(null);
+    }
+  };
+
   const data = report.report;
   const kpi = data?.kpi;
   const totalBills = data?.billDetails.totalElements ?? 0;
+
+  if (openBill) {
+    // The same invoice screen Sales / Billing shows for a saved bill.
+    return (
+      <PaymentSummary
+        mode="view"
+        invoiceNo={openBill.invoiceNo}
+        billDate={openBill.billDate}
+        customer={openBill.customer}
+        lines={openBill.lines}
+        totals={openBill.totals}
+        payment={openBill.payment}
+        prescriptionUrl={openBill.prescriptionUrl}
+        discountReason={openBill.discountReason}
+        discountAuthorizedBy={openBill.authorizedByName}
+        billedBy={openBill.billedBy}
+        onBack={() => setOpenBill(null)}
+      />
+    );
+  }
 
   return (
     <div id={report.printId} className="@container flex flex-col gap-4">
@@ -294,7 +351,7 @@ export default function BillSummaryPage() {
             ]}
             generatedOn={formatGeneratedOn(data.generatedOn)}
             generatedBy={data.generatedBy}
-            columns={COLUMNS}
+            columns={buildColumns(openInvoice, openingBillId)}
             rows={data.billDetails.content}
             getRowKey={(row) => String(row.billingId)}
             serverPagination={report.serverPagination(totalBills)}
