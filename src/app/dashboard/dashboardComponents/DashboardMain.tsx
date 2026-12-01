@@ -4,12 +4,16 @@ import Button from "@/app/components/common/Button";
 import ConfirmDialog from "@/app/components/common/ConfirmDialog";
 import { showToast } from "@/app/components/common/Toast";
 import { deletePharmacyRegistration, getPharmacyRegistrationDetails, getUserOrganization, getUserPharmacyKPIs, getUserPharmacyRegistrations } from "@/services/SetupBusinessService";
+import { getWarehousesByOrganizationId } from "@/services/SetupWarehouseService";
+import { OrganizationWarehouse } from "@/types/SetupWarehouseData";
 import { useModulePermissions } from "@/hooks/useModulePermissions";
 import { isSingleLocationOrganization } from "@/access/accessControl";
 import Image from "next/image";
+import { SquarePen } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import PharmacyDetailsModal from "./PharmacyDetailsModal";
+import WarehouseDetailsModal from "./WarehouseDetailsModal";
 
 interface DashboardMainProps {
   onCreateBusinessSetup?: () => void;
@@ -180,6 +184,12 @@ export default function DashboardMain({ onCreateBusinessSetup }: DashboardMainPr
   const [applicationCards, setApplicationCards] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [organizationType, setOrganizationType] = useState<string>("");
+  // Central warehouse(s) of the organization, from
+  // GET /warehouse/organization/{organizationId}. Empty when the org does not
+  // manage inventory centrally, in which case the section is not shown.
+  const [warehouses, setWarehouses] = useState<OrganizationWarehouse[]>([]);
+  const [selectedWarehouse, setSelectedWarehouse] =
+    useState<OrganizationWarehouse | null>(null);
   // Application Status filters. Both were rendered but wired to nothing.
   const [locationQuery, setLocationQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -236,6 +246,14 @@ export default function DashboardMain({ onCreateBusinessSetup }: DashboardMainPr
 
         if (org && org.organizationType) {
           setOrganizationType(org.organizationType);
+        }
+
+        // Warehouses don't gate anything else on the page, so load them
+        // without holding up the application cards.
+        if (org && org.organizationId) {
+          getWarehousesByOrganizationId(org.organizationId).then((list) =>
+            setWarehouses(Array.isArray(list) ? list : [])
+          );
         }
 
         if (kpiResponse && kpiResponse.data) {
@@ -681,6 +699,86 @@ export default function DashboardMain({ onCreateBusinessSetup }: DashboardMainPr
         </div> */}
 
         <div className="grid grid-cols-3 gap-4">
+          {/* Warehouse card(s) sit alongside the application cards, laid out
+              the same way: title, name, badge, floating icon, details. */}
+          {warehouses.map((warehouse, index) => {
+            const active = warehouse.isActive !== false;
+            return (
+              <div
+                key={warehouse.warehouseId ?? index}
+                className="relative w-[316px] h-[182px] border border-pneutral-100 rounded-lg bg-white p-3"
+              >
+                {/* Title + edit (EDIT on Setup Business, like registrations) */}
+                <div className="flex items-center justify-between">
+                  <div className="text-p2 font-semibold font-noto-sans text-pneutral-900">
+                    Warehouse Details
+                  </div>
+                  {canEdit && warehouse.warehouseId && (
+                    <button
+                      type="button"
+                      aria-label="Edit warehouse"
+                      title="Edit warehouse"
+                      onClick={() =>
+                        router.push(
+                          `/dashboard/setupBusiness?view=editWarehouse&warehouseId=${encodeURIComponent(
+                            String(warehouse.warehouseId)
+                          )}`
+                        )
+                      }
+                      className="p-1 -my-1 rounded-md text-secondary-700 hover:bg-secondary-50 transition-colors"
+                    >
+                      <SquarePen size={16} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Warehouse name + code */}
+                <div className="mt-2 pr-16 text-p2 font-normal text-pneutral-900 truncate">
+                  {warehouse.warehouseName || "Warehouse"}
+                  {warehouse.warehouseCode && (
+                    <span className="text-pneutral-500"> ({warehouse.warehouseCode})</span>
+                  )}
+                </div>
+
+                {/* Badge */}
+                <div className="mt-2">
+                  <span
+                    className={`inline-flex items-center h-[22px] px-3 rounded-lg text-label-l2 font-medium ${
+                      active
+                        ? "bg-[#DCF7CB] text-[#409600]"
+                        : "bg-[#ECECEC] text-[#404040]"
+                    }`}
+                  >
+                    {active ? "Active" : "Inactive"}
+                  </span>
+                </div>
+
+                {/* Floating Icon */}
+                <div className="absolute right-4 top-[48px] w-[44px] h-[44px] rounded-full bg-[#F3EDFF] flex items-center justify-center overflow-hidden">
+                  <Image
+                    src="/BusinessSetup/Warehouse.svg"
+                    alt="Warehouse"
+                    width={28}
+                    height={28}
+                  />
+                </div>
+
+                {/* Contact person — single line, so the card height stays fixed;
+                    the full address is in the View Details popup. */}
+                <div className="mt-3 text-p2 text-pneutral-900 truncate">
+                  <span className="text-pneutral-500">Contact Person: </span>
+                  {warehouse.contactPersonName || "-"}
+                </div>
+
+                <button
+                  onClick={() => setSelectedWarehouse(warehouse)}
+                  className="absolute bottom-3 left-3 right-3 h-[36px] rounded-lg bg-secondary-700 text-label-l3 font-medium text-white flex items-center justify-center transition-colors hover:bg-secondary-800"
+                >
+                  View Details
+                </button>
+              </div>
+            );
+          })}
           {loading ? (
             <div className="col-span-3 py-10 flex items-center justify-center text-pneutral-500">
               Loading applications...
@@ -768,6 +866,12 @@ export default function DashboardMain({ onCreateBusinessSetup }: DashboardMainPr
         onEdit={canEdit ? handleEdit : undefined}
         onDelete={canEdit ? handleDelete : undefined}
         deleting={deleting}
+      />
+
+      <WarehouseDetailsModal
+        isOpen={!!selectedWarehouse}
+        onClose={() => setSelectedWarehouse(null)}
+        warehouse={selectedWarehouse}
       />
 
       <ConfirmDialog

@@ -6,7 +6,7 @@ import RolesPermissions from "./RolesPermissions";
 import AuditLogs from "./AuditLogs";
 import UnlockAccount from "./UnlockAccount";
 import { useModulePermissions } from "@/hooks/useModulePermissions";
-import { isSuperAdminRole } from "@/access/accessControl";
+import { isSuperAdminRole, roleDisplayName } from "@/access/accessControl";
 import DeactivateUser from "./DeactivateUser";
 import { UserData } from "@/types/UserData";
 import { getUserById, updateUserStatus } from "@/services/UserManagementService";
@@ -377,7 +377,7 @@ const UserDetails = ({ userId, onBack, onEdit }: UserDetailsProps) => {
                   {user?.fullName || "Not Present"}
                 </h2>
                 <p className="text-p3 font-normal">
-                  {user?.pharmaRolesDto?.roleName || "Not Present"}
+                  {roleDisplayName(user?.pharmaRolesDto?.roleName) || "Not Present"}
                 </p>
               </div>
 

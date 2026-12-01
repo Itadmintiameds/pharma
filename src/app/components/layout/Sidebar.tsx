@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -23,6 +23,8 @@ import {
   PackageOpen,
   Scale,
   Wallet,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { logout } from "@/services/AuthService";
 import Image from "next/image";
@@ -41,9 +43,47 @@ import {
 } from "@/access/accessControl";
 import useBusinessRegistration from "@/hooks/useBusinessRegistration";
 
+// Whether the sidebar is collapsed, remembered per browser. Kept in memory too,
+// so the toggle still works where storage is unavailable (e.g. blocked site data).
+const COLLAPSED_KEY = "sidebar-collapsed";
+const COLLAPSED_EVENT = "sidebar-collapsed-change";
+let collapsedInMemory = false;
+
+const readCollapsed = (): boolean => {
+  try {
+    return window.localStorage.getItem(COLLAPSED_KEY) === "true";
+  } catch {
+    return collapsedInMemory;
+  }
+};
+
+const writeCollapsed = (value: boolean) => {
+  collapsedInMemory = value;
+  try {
+    window.localStorage.setItem(COLLAPSED_KEY, String(value));
+  } catch {
+    // Not remembered; the in-memory value still drives this session.
+  }
+  window.dispatchEvent(new Event(COLLAPSED_EVENT));
+};
+
+const subscribeCollapsed = (onChange: () => void) => {
+  window.addEventListener(COLLAPSED_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(COLLAPSED_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+};
+
 const Sidebar = () => {
   const pathname = usePathname();
   const router = useRouter();
+
+  // Collapsed = icons only, with each module's name as a hover tooltip.
+  // The server has no storage, so it always renders expanded.
+  const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
+  const toggleCollapsed = () => writeCollapsed(!collapsed);
   const { clearPharmacy } = usePharmacyStore.getState();
   const { clearWarehouse } = useWarehouseStore.getState();
 
@@ -326,7 +366,24 @@ const Sidebar = () => {
     // No padding of its own: the two bands below carry it, so the scroll area
     // reaches the bar's own edges and the scrollbar sits against the side
     // rather than 20px inside it.
-    <aside className="w-[244px] h-full min-h-0 bg-secondary-600 text-pneutral-50 flex flex-col shrink-0 font-body">
+    <aside
+      className={`${
+        collapsed ? "w-19" : "w-[244px]"
+      } relative h-full min-h-0 bg-secondary-600 text-pneutral-50 flex flex-col shrink-0 font-body transition-[width] duration-200`}
+    >
+      {/* Collapse / expand toggle: a small tab on the sidebar's edge, level with the
+          first item (Dashboard), so it takes no row of its own. */}
+      <button
+        type="button"
+        onClick={toggleCollapsed}
+        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        aria-expanded={!collapsed}
+        title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        // A light secondary tint that reads against both the sidebar and the page.
+        className="absolute top-8 -right-2.5 z-20 flex size-5 cursor-pointer items-center justify-center rounded-full border border-secondary-300 bg-secondary-100 text-secondary-700 shadow-sm hover:bg-secondary-200 transition-colors duration-200"
+      >
+        {collapsed ? <ChevronRight size={12} /> : <ChevronLeft size={12} />}
+      </button>
       {/*
         The nav is the only part that scrolls, and `auto` means it only does so
         on a screen too short to hold every module — nothing changes on a tall
@@ -334,7 +391,11 @@ const Sidebar = () => {
         so on a short screen the growing nav pushed Logout past the bottom edge
         and the clip simply swallowed it: there was no way to sign out at all.
       */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-[20px] pt-[24px] pb-2 [scrollbar-width:thin] [scrollbar-color:#ffffff59_transparent]">
+      <div
+        className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain ${
+          collapsed ? "px-[14px]" : "px-[20px]"
+        } pt-[24px] pb-2 [scrollbar-width:thin] [scrollbar-color:#ffffff59_transparent]`}
+      >
         {/* Navigation Menu */}
         <nav className="w-full flex flex-col gap-[8px]">
           {visibleGroups.map((group) => (
@@ -342,7 +403,9 @@ const Sidebar = () => {
               key={group.category}
               className={`w-full flex flex-col gap-[2px]`}
             >
-              {!group.isHeaderHidden && (
+              {/* Collapsed, a thin rule stands in for the group heading. */}
+              {!group.isHeaderHidden && collapsed && <div className="mx-auto my-[10px] h-px w-6 bg-white/20" />}
+              {!group.isHeaderHidden && !collapsed && (
                 <div className="w-[120px] h-[24px] flex items-center text-[14px] font-medium font-work-sans text-[#F8F8F9] select-none tracking-wider">
                   {group.category}
                 </div>
@@ -367,13 +430,17 @@ const Sidebar = () => {
                   <Link
                     key={item.name}
                     href={isLocked ? "#" : item.path}
-                    title={lockedMessage}
+                    // Collapsed, the name only shows on hover.
+                    title={collapsed ? (lockedMessage ? `${item.name}: ${lockedMessage}` : item.name) : lockedMessage}
+                    aria-label={collapsed ? item.name : undefined}
                     onClick={(e) => {
                       if (isLocked) {
                         e.preventDefault();
                       }
                     }}
-                    className={`flex items-center gap-3 px-4 h-[36px] rounded-[10px] text-[14px] font-medium transition-all duration-200 select-none ${
+                    className={`relative flex items-center gap-3 ${
+                      collapsed ? "justify-center px-0" : "px-4"
+                    } h-[36px] rounded-[10px] text-[14px] font-medium transition-all duration-200 select-none ${
                       isActive
                         ? "bg-secondary-50 text-pneutral-800 shadow-sm font-semibold"
                         : isLocked
@@ -382,14 +449,15 @@ const Sidebar = () => {
                     }`}
                   >
                     <Icon size={18} className="shrink-0" />
-                    <span className="truncate">{item.name}</span>
+                    {!collapsed && <span className="truncate">{item.name}</span>}
                     {isLocked && (
                       <Image
                         src="/sidebar/lock-icon.svg"
                         alt="Locked"
                         width={14}
                         height={14}
-                        className="ml-auto shrink-0"
+                        // Collapsed, a small lock sits on the icon's corner instead.
+                        className={collapsed ? "absolute top-0.5 right-1 shrink-0 scale-75" : "ml-auto shrink-0"}
                         style={{ width: "auto", height: "auto" }}
                       />
                     )}
@@ -404,18 +472,30 @@ const Sidebar = () => {
       {/* Bottom Section: User & Logout. Outside the scroll area and shrink-0,
           so it stays on screen whatever the nav above it does — signing out is
           not something to have to scroll for. */}
-      <div className="shrink-0 flex flex-col gap-2 border-t border-white/10 px-[20px] pt-3 pb-[24px]">
+      <div
+        className={`shrink-0 flex flex-col gap-2 border-t border-white/10 ${
+          collapsed ? "px-[14px]" : "px-[20px]"
+        } pt-3 pb-[24px]`}
+      >
         {/* Logout Button */}
         <button
           onClick={handleLogout}
-          className="w-full h-[48px] p-[12px] gap-[10px] rounded-[16px] bg-warning-50 flex items-center justify-start text-[14px] font-normal leading-none text-warning-500 hover:bg-warning-100 transition-all duration-200 select-none shrink-0"
+          title={collapsed ? "Logout" : undefined}
+          aria-label={collapsed ? "Logout" : undefined}
+          className={`w-full h-[48px] p-[12px] gap-[10px] rounded-[16px] bg-warning-50 flex items-center ${
+            collapsed ? "justify-center" : "justify-start"
+          } text-[14px] font-normal leading-none text-warning-500 hover:bg-warning-100 transition-all duration-200 select-none shrink-0`}
         >
           <LogOut size={18} className="text-warning-500 shrink-0" />
-          <span>Logout</span>
+          {!collapsed && <span>Logout</span>}
         </button>
 
         {/* App version — bump APP_VERSION on each release. */}
-        <span className="self-start px-[12px] text-[12px] font-normal text-pneutral-50/70 select-none">
+        <span
+          className={`${
+            collapsed ? "self-center px-0 text-[10px]" : "self-start px-[12px] text-[12px]"
+          } font-normal text-pneutral-50/70 select-none whitespace-nowrap`}
+        >
           V {APP_VERSION}
         </span>
       </div>

@@ -43,6 +43,27 @@ export const getWarehousesByOrganizationId = async (
   }
 };
 
+// Update an existing warehouse (Pharma Backend
+// PUT /warehouse/update/{warehouseId}). The backend overwrites every editable
+// field with what is sent, so pass the full set of details. Throws with the
+// backend's message on failure.
+export const updateWarehouse = async (
+  warehouseId: string,
+  details: WarehouseDetails & { isActive?: boolean },
+): Promise<WarehouseDto> => {
+  try {
+    const response = await api.put(`/warehouse/update/${warehouseId}`, details);
+    return response.data;
+  } catch (error: any) {
+    const data = error?.response?.data;
+    const message =
+      (typeof data === "string" && data) ||
+      data?.message ||
+      "Failed to update warehouse.";
+    throw new Error(message);
+  }
+};
+
 // Fetch a single warehouse by id (Pharma Backend). Returns null on error or
 // when the warehouse does not exist.
 export const getWarehouseById = async (
