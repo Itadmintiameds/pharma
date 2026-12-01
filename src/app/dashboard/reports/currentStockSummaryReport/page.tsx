@@ -32,7 +32,10 @@ import type {
   CurrentStockSummaryRow,
   CurrentStockSummarySortBy,
 } from "@/types/AuditReports/CurrentStockSummaryData";
-import { usePharmacyStore } from "@/store/pharmacyStore";
+import { getCities } from "@/services/UserManagementService";
+import { useAccess } from "@/app/components/providers/AccessProvider";
+import { isWarehouseManagerRole } from "@/access/accessControl";
+import { usePharmacyStore, type Pharmacy } from "@/store/pharmacyStore";
 import { useWarehouseStore } from "@/store/warehouseStore";
 import { warehouseLabel } from "@/types/UserData";
 
@@ -95,7 +98,15 @@ const hiddenPickerClass = "pointer-events-none absolute bottom-0 h-0 w-0 opacity
 const CARD_SHADOW =
   "shadow-[4px_4px_12px_0px_rgba(213,213,212,0.2),-4px_-4px_12px_0px_rgba(213,213,212,0.2),0px_0px_12px_0px_rgba(192,193,190,0.2)]";
 
-const percentOf = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0);
+// Same thin styled track as the Gross Profit report's sideways-scrolling table.
+const scrollbarClass =
+  "[scrollbar-color:var(--color-pneutral-500)_var(--color-pneutral-200)] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-pneutral-200 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-pneutral-500";
+
+const percentOf =(part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0);
+
+// Rupees with Indian grouping and two decimals; "---" when the batch has no price.
+const money = (n: number | null | undefined) =>
+  n == null ? "---" : n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const fieldLabelClass = "px-xxsm text-label-l4 font-medium text-pneutral-900";
 const fieldBoxClass =
@@ -156,11 +167,50 @@ const CurrentStockSummaryReportPage = () => {
   const [todayDate, setTodayDate] = useState(() => toIsoDate(new Date()));
   const [specificDate, setSpecificDate] = useState("");
   const specificDateRef = useRef<HTMLInputElement>(null);
-  const { pharmacies, selectedPharmacy, loading: pharmaciesLoading } = usePharmacyStore();
+  const { roleName } = useAccess();
+  const isWarehouseManager = isWarehouseManagerRole(roleName);
+  const {
+    pharmacies: userPharmacies,
+    selectedPharmacy: navbarPharmacy,
+    loading: userPharmaciesLoading,
+  } = usePharmacyStore();
+  // A Warehouse Manager is mapped to warehouses, not pharmacies, so the store's
+  // list (the user's own pharmacies) is empty for them. On this report they pick
+  // from every pharmacy in their organization instead; the backend allows it.
+  const [orgPharmacies, setOrgPharmacies] = useState<Pharmacy[]>([]);
+  const [orgPharmaciesLoading, setOrgPharmaciesLoading] = useState(false);
+  const pharmacies = isWarehouseManager ? orgPharmacies : userPharmacies;
+  const pharmaciesLoading = isWarehouseManager ? orgPharmaciesLoading : userPharmaciesLoading;
+  // A Warehouse Manager has no navbar pharmacy, so they start with none picked.
+  const selectedPharmacy = isWarehouseManager ? null : navbarPharmacy;
   // null = untouched, so the report starts on the pharmacy picked in the navbar
   // once the store has loaded; [] = the user cleared every pharmacy.
   const [pharmacyIds, setPharmacyIds] = useState<string[] | null>(null);
-  const { warehouses, loading: warehousesLoading } = useWarehouseStore();
+  const { warehouses, selectedWarehouse, loading: warehousesLoading } = useWarehouseStore();
+
+  useEffect(() => {
+    if (!isWarehouseManager) return;
+    let active = true;
+    const fetchOrgPharmacies = async () => {
+      setOrgPharmaciesLoading(true);
+      try {
+        const data: Pharmacy[] = await getCities();
+        if (active) {
+          setOrgPharmacies(
+            (data ?? []).map((p) => ({ pharmacyId: p.pharmacyId, pharmacyName: p.pharmacyName })),
+          );
+        }
+      } catch (error) {
+        console.error("Unable to fetch the organization's pharmacies", error);
+      } finally {
+        if (active) setOrgPharmaciesLoading(false);
+      }
+    };
+    fetchOrgPharmacies();
+    return () => {
+      active = false;
+    };
+  }, [isWarehouseManager]);
   const [productId, setProductId] = useState("");
   const [products, setProducts] = useState<ReportProduct[]>([]);
   // Batch numbers held at the selected pharmacies, by productId.
@@ -352,9 +402,12 @@ const CurrentStockSummaryReportPage = () => {
     };
   };
 
+  // Before the first Search: the navbar's pharmacy, or for a Warehouse Manager the
+  // navbar's warehouse (sending neither would pull every pharmacy in the organization).
   const activeFilter: CurrentStockSummaryFilter = appliedFilter ?? {
     asOfDate: todayDate,
     pharmacyIds: selectedPharmacy ? [selectedPharmacy.pharmacyId] : [],
+    warehouseIds: isWarehouseManager && selectedWarehouse ? [selectedWarehouse.warehouseId] : undefined,
   };
 
   // A string so the effect re-runs on a real change of filter, sort or page,
@@ -429,12 +482,17 @@ const CurrentStockSummaryReportPage = () => {
     .map((p) => p.pharmacyName)
     .join(", ");
 
+  const reportWarehouseLabel = warehouses
+    .filter((w) => activeFilter.warehouseIds?.includes(w.warehouseId))
+    .map((w) => warehouseLabel(w))
+    .join(", ");
+
   const columns: Column[] = [
     {
       key: "product",
       header: "PRODUCT NAME",
       align: "left",
-      width: "w-[15%]",
+      width: "w-[200px]",
       sortKey: "productName",
       render: (r) => r.productName,
       total: "Total",
@@ -444,7 +502,7 @@ const CurrentStockSummaryReportPage = () => {
       key: "location",
       header: "PHARMACY / WAREHOUSE",
       align: "left",
-      width: "w-[15%]",
+      width: "w-[180px]",
       sortKey: "locationName",
       render: (r) => r.locationName || "---",
       total: "",
@@ -453,7 +511,7 @@ const CurrentStockSummaryReportPage = () => {
       key: "batch",
       header: "BATCH NO.",
       align: "left",
-      width: "w-[11%]",
+      width: "w-[130px]",
       sortKey: "batchNo",
       render: (r) => r.batchNo,
       total: "",
@@ -462,24 +520,55 @@ const CurrentStockSummaryReportPage = () => {
       key: "expiry",
       header: "EXPIRY DATE",
       align: "left",
-      width: "w-[12%]",
+      width: "w-[130px]",
       sortKey: "expiryDate",
       // Already "dd-MMM-yyyy" from the backend.
       render: (r) => r.expiryDate,
       total: "",
     },
-    { key: "closing", header: "CLOSING STOCK", align: "right", width: "w-[11%]", render: (r) => r.closingStock, total: totalClosing },
-    { key: "damaged", header: "DAMAGED STOCK", align: "right", width: "w-[12%]", render: (r) => r.damagedStock, total: totalDamaged },
-    { key: "expired", header: "EXPIRED STOCK", align: "right", width: "w-[12%]", render: (r) => r.expiredStock, total: totalExpired },
+    // Per-unit prices; a sum down the column means nothing, so no total.
+    {
+      key: "purchasePrice",
+      header: "PURCHASE PRICE (₹)",
+      align: "right",
+      width: "w-[130px]",
+      sortKey: "purchasePrice",
+      render: (r) => money(r.purchasePrice),
+      total: "",
+    },
+    { key: "mrp", header: "MRP (₹)", align: "right", width: "w-[120px]", sortKey: "mrp", render: (r) => money(r.mrp), total: "" },
+    { key: "closing", header: "CLOSING STOCK", align: "right", width: "w-[120px]", render: (r) => r.closingStock, total: totalClosing },
+    { key: "damaged", header: "DAMAGED STOCK", align: "right", width: "w-[120px]", render: (r) => r.damagedStock, total: totalDamaged },
+    { key: "expired", header: "EXPIRED STOCK", align: "right", width: "w-[120px]", render: (r) => r.expiredStock, total: totalExpired },
     {
       key: "available",
       header: "AVAILABLE STOCK",
       align: "right",
-      width: "w-[12%]",
+      width: "w-[130px]",
       sortKey: "availableStock",
       render: (r) => r.availableStock,
       total: totalAvailable,
       bodyClass: "font-semibold",
+    },
+    // Value of the available stock. The backend's summary has no totals for these yet,
+    // and summing one page would understate the whole report, so the total cell stays blank.
+    {
+      key: "costPrice",
+      header: "COST PRICE (₹)",
+      align: "right",
+      width: "w-[140px]",
+      sortKey: "costPrice",
+      render: (r) => money(r.costPrice),
+      total: "",
+    },
+    {
+      key: "sellingPrice",
+      header: "SELLING PRICE (₹)",
+      align: "right",
+      width: "w-[150px]",
+      sortKey: "sellingPrice",
+      render: (r) => money(r.sellingPrice),
+      total: "",
     },
   ];
 
@@ -812,6 +901,7 @@ const CurrentStockSummaryReportPage = () => {
               <p className="text-p3 text-pneutral-500">As-of Date: {formatDisplayDate(activeFilter.asOfDate)}</p>
             )}
             {reportPharmacyLabel && <p className="text-p3 text-pneutral-500">Pharmacy: {reportPharmacyLabel}</p>}
+            {reportWarehouseLabel && <p className="text-p3 text-pneutral-500">Warehouse: {reportWarehouseLabel}</p>}
           </div>
           {report && (
             <div className="flex flex-col gap-xxsm text-p3 text-pneutral-500 sm:items-end sm:text-right">
@@ -821,9 +911,8 @@ const CurrentStockSummaryReportPage = () => {
           )}
         </div>
 
-        {/* Eight columns don't fit below lg, so rows stack as cards there instead of scrolling sideways.
-            Paper always gets the table. */}
-        <div className="flex flex-col gap-sm lg:hidden print:hidden">
+        {/* Phones get stacked cards; from md up the table scrolls sideways. Paper always gets the table. */}
+        <div className="flex flex-col gap-sm md:hidden print:hidden">
           {(reportLoading || reportError || rows.length === 0) && (
             <p
               className={`rounded-lg border border-pneutral-200 px-sm py-md text-center text-p3 ${
@@ -866,8 +955,10 @@ const CurrentStockSummaryReportPage = () => {
           )}
         </div>
 
-        {/* overflow-hidden clips the header and total row to the rounded corners. */}
-        <div className="hidden w-full overflow-hidden rounded-lg border border-pneutral-200 lg:block print:block!">
+        {/* Fixed column widths (1690px in all) so nothing gets squeezed; the table scrolls
+            sideways inside the card, with the styled track sitting 16px below. */}
+        <div className={`hidden w-full overflow-x-auto pb-md md:block print:block! print:pb-0 ${scrollbarClass}`}>
+          <div className="min-w-[1690px] overflow-hidden rounded-lg border border-pneutral-200 print:min-w-0">
           <table className="w-full table-fixed border-collapse">
             <thead>
               <tr className="bg-secondary-600">
@@ -877,7 +968,7 @@ const CurrentStockSummaryReportPage = () => {
                     aria-sort={
                       col.sortKey && col.sortKey === sortBy ? (sortDir === "asc" ? "ascending" : "descending") : undefined
                     }
-                    className={`h-15 border-b border-pneutral-200 px-xsm py-xsm text-label-l3 font-semibold text-pneutral-50 wrap-break-word xl:px-sm ${col.width} ${
+                    className={`h-15 border-b border-pneutral-200 px-sm py-xsm text-label-l3 font-semibold text-pneutral-50 wrap-break-word ${col.width} ${
                       i < columns.length - 1 ? "border-r" : ""
                     }`}
                   >
@@ -917,7 +1008,7 @@ const CurrentStockSummaryReportPage = () => {
                   {columns.map((col, i) => (
                     <td
                       key={col.key}
-                      className={`h-15 border-b border-pneutral-200 px-xsm py-xsm text-p3 text-pneutral-900 wrap-anywhere xl:px-sm ${
+                      className={`h-15 border-b border-pneutral-200 px-sm py-xsm text-p3 text-pneutral-900 wrap-anywhere ${
                         col.align === "right" ? "text-right" : "text-left"
                       } ${i < columns.length - 1 ? "border-r" : ""} ${col.bodyClass ?? ""}`}
                     >
@@ -931,7 +1022,7 @@ const CurrentStockSummaryReportPage = () => {
                   {columns.map((col, i) => (
                     <td
                       key={col.key}
-                      className={`h-15 border-pneutral-200 px-xsm py-xsm text-p3 font-semibold text-primary-900 xl:px-sm ${
+                      className={`h-15 border-pneutral-200 px-sm py-xsm text-p3 font-semibold text-primary-900 ${
                         col.align === "right" ? "text-right" : "text-left"
                       } ${i < columns.length - 1 ? "border-r" : ""}`}
                     >
@@ -942,6 +1033,7 @@ const CurrentStockSummaryReportPage = () => {
               )}
             </tbody>
           </table>
+          </div>
         </div>
 
         {/* Pagination */}

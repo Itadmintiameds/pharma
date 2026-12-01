@@ -4,6 +4,7 @@ import React, { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import DashboardMain from '../dashboardComponents/DashboardMain';
 import AddBusiness from './components/AddBusiness';
+import EditWarehouse from './components/EditWarehouse';
 import { useModulePermissions } from '@/hooks/useModulePermissions';
 
 /**
@@ -24,6 +25,13 @@ const SetupBusinessContent = () => {
   // must be matched here or the page falls back to the dashboard list.
   if (searchParams.get('reqId') && canEdit) {
     return <AddBusiness />;
+  }
+
+  // Editing the organization's central warehouse, from the edit icon on the
+  // dashboard's Warehouse Details card.
+  const editWarehouseId = searchParams.get('warehouseId');
+  if (searchParams.get('view') === 'editWarehouse' && editWarehouseId && canEdit) {
+    return <EditWarehouse warehouseId={editWarehouseId} />;
   }
 
   if (searchParams.get('view') === 'add' && canCreate) {

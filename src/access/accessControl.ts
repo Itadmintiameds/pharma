@@ -234,6 +234,16 @@ export const routeForPath = (pathname: string): ModuleRoute | null => {
 const normalizeRole = (roleName?: string | null): string =>
   (roleName || "").toLowerCase().replace(/[^a-z]/g, "");
 
+// How a role reads on screen where it differs from the stored name
+// ("ADMIN" / "DESKROLE" in the DB). Display only: access checks still use the raw name.
+const ROLE_DISPLAY_NAMES: Record<string, string> = {
+  admin: "Manager",
+  deskrole: "Pharmacist",
+};
+
+export const roleDisplayName = (roleName?: string | null): string =>
+  ROLE_DISPLAY_NAMES[normalizeRole(roleName)] ?? (roleName || "");
+
 export const isWarehouseManagerRole = (roleName?: string | null): boolean =>
   normalizeRole(roleName) === "warehousemanager";
 

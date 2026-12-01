@@ -11,6 +11,7 @@ import UserDetails from "./components/UserDetails";
 import AddUserWizard from "./components/AddUserWizard";
 import { UserData, warehouseLabel } from "@/types/UserData";
 import { getAllUsers } from "@/services/UserManagementService";
+import { roleDisplayName } from "@/access/accessControl";
 
 const page = () => {
   // CREATE opens the add-user wizard; EXPORT covers the user list export.
@@ -117,7 +118,7 @@ const page = () => {
         `"${u.fullName || ''}"`,
         `"${u.userEmail || ''}"`,
         `"${u.employeeId || ''}"`,
-        `"${u.roleName || ''}"`,
+        `"${roleDisplayName(u.roleName)}"`,
         `"${locationOrWarehouse}"`,
         `"${u.userStatus || 'Inactive'}"`
       ];
@@ -155,7 +156,7 @@ const page = () => {
     {
       key: "roleName",
       header: "Role",
-      render: (row: UserData) => row.roleName || "Not Present",
+      render: (row: UserData) => roleDisplayName(row.roleName) || "Not Present",
     },
     {
       key: "pharmacyCities",
@@ -279,7 +280,10 @@ const page = () => {
               onChange={(e) => { setSelectedRole(e.target.value); setCurrentPage(1); }}
               className="w-[117px] h-9 shrink-0 border-[1.5px] border-pneutral-300 rounded-lg px-2 text-p2 font-normal outline-none bg-white cursor-pointer"
             >
-              {roles.map(r => <option key={r} value={r}>{r}</option>)}
+              {/* The value stays the stored role name, which the filter compares against. */}
+              {roles.map(r => (
+                <option key={r} value={r}>{r === "All Roles" ? r : roleDisplayName(r)}</option>
+              ))}
             </select>
 
             <select

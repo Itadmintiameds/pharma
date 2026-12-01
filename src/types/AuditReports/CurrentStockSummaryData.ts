@@ -16,10 +16,14 @@ export type CurrentStockSummarySortBy =
   | "productName"
   | "batchNo"
   | "expiryDate"
+  | "purchasePrice"
+  | "mrp"
   | "closingStock"
   | "damagedStock"
   | "expiredStock"
-  | "availableStock";
+  | "availableStock"
+  | "costPrice"
+  | "sellingPrice";
 
 /**
  * Query filters for the Current Stock Summary Report (CurrentStockSummaryFilter).
@@ -66,10 +70,16 @@ export interface CurrentStockSummaryRow {
   batchNo: string;
   // Already formatted by the backend, e.g. "08-Oct-2026".
   expiryDate: string;
+  // Per-unit prices of the batch (the stock columns are in units); null when the batch has none.
+  purchasePrice: number | null;
+  mrp: number | null;
   closingStock: number;
   damagedStock: number;
   expiredStock: number;
   availableStock: number;
+  // costPrice = purchasePrice * availableStock; sellingPrice = mrp * availableStock.
+  costPrice: number | null;
+  sellingPrice: number | null;
 }
 
 /** One page of the Stock Details table (CurrentStockSummaryPageDto). */

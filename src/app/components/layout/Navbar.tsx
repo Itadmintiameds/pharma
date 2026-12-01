@@ -17,6 +17,7 @@ import { usePharmacyStore } from "@/store/pharmacyStore";
 import { useWarehouseStore } from "@/store/warehouseStore";
 import { UserData, warehouseLabel } from "@/types/UserData";
 import { useAccess } from "@/app/components/providers/AccessProvider";
+import { roleDisplayName } from "@/access/accessControl";
 import Dropdown, { DropdownOption } from "../common/Dropdown";
 import ConfirmDialog from "../common/ConfirmDialog";
 import NotificationBell from "./NotificationBell";
@@ -192,7 +193,7 @@ const Navbar = ({ userRole }: NavbarProps) => {
             className="text-[11.5px] font-normal leading-none"
             style={{ color: "#969793" }}
           >
-            {userRole || role}
+            {roleDisplayName(userRole || role).toUpperCase()}
           </p>
         </div>
       </div>
@@ -324,7 +325,7 @@ const Navbar = ({ userRole }: NavbarProps) => {
             <UserDetailsPopover
               user={user}
               fullName={fullName}
-              role={userRole || role}
+              role={roleDisplayName(userRole || role).toUpperCase()}
             />
           )}
         </div>
