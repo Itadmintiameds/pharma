@@ -41,7 +41,7 @@ import { useCurrentUserName } from "@/app/dashboard/wearhouseStockReturn/useCurr
 import {
   buildBillingPayload,
   createBilling,
-  getAllBillings,
+  getBillingPage,
   getBillingById,
   settleBillingPayment,
   uploadPrescription,
@@ -176,6 +176,7 @@ const SalesBillingContent = () => {
   const [search, setSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [bills, setBills] = useState<BillRecord[]>([]);
+  const [totalBillCount, setTotalBillCount] = useState(0);
   const [isLoadingBills, setIsLoadingBills] = useState(true);
   const [draft, setDraft] = useState<BillDraft>(EMPTY_DRAFT);
   /** The bill being settled, with what it still owes. */
@@ -200,8 +201,9 @@ const SalesBillingContent = () => {
   /** Re-reads the list; also used after a bill is created. */
   const loadBills = async () => {
     try {
-      const data = await getAllBillings();
-      setBills(toBillList(data));
+      const data = await getBillingPage({ page: currentPage - 1, size: PAGE_SIZE, search: search.trim() || undefined });
+      setBills(toBillList(data.content ?? []));
+      setTotalBillCount(data.totalElements ?? 0);
     } catch (err) {
       showToast.error(err instanceof Error ? err.message : "Failed to fetch bills.");
     } finally {
@@ -214,8 +216,11 @@ const SalesBillingContent = () => {
 
     const load = async () => {
       try {
-        const data = await getAllBillings();
-        if (active) setBills(toBillList(data));
+        const data = await getBillingPage({ page: currentPage - 1, size: PAGE_SIZE, search: search.trim() || undefined });
+        if (active) {
+          setBills(toBillList(data.content ?? []));
+          setTotalBillCount(data.totalElements ?? 0);
+        }
       } catch (err) {
         showToast.error(err instanceof Error ? err.message : "Failed to fetch bills.");
       } finally {
@@ -228,7 +233,7 @@ const SalesBillingContent = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentPage, search]);
 
   /** Opens the payment screen against a pending bill's outstanding balance. */
   const openSettlePayment = async (billingId: number) => {
@@ -342,21 +347,7 @@ const SalesBillingContent = () => {
     [draft.savedTotals, draft.lines, draft.billDiscountValue, draft.discountType]
   );
 
-  const filteredBills = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return bills;
-    return bills.filter(
-      (bill) =>
-        bill.invoiceNo.toLowerCase().includes(query) ||
-        bill.customerName.toLowerCase().includes(query) ||
-        bill.mobileNo.includes(query)
-    );
-  }, [bills, search]);
-
-  const pageBills = filteredBills.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
-  );
+  const pageBills = bills;
 
   const columns: ColumnDef<BillRecord>[] = [
     {
@@ -739,7 +730,7 @@ const SalesBillingContent = () => {
             : {
                 page: currentPage,
                 pageSize: PAGE_SIZE,
-                totalItems: filteredBills.length,
+                totalItems: totalBillCount,
                 onPageChange: setCurrentPage,
               }
         }

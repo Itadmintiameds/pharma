@@ -10,8 +10,8 @@ import Dropdown from "@/app/components/common/Dropdown";
 import DataTable from "@/app/components/common/table/DataTable";
 import { CUSTOMER_TYPE_LABEL } from "@/app/dashboard/dashboardComponents/salesOverview/aggregations";
 import {
-  getAllBillings,
   getAllBillingsByPhoneNumber,
+  getBillingByBillNo,
   getBillingById,
 } from "@/services/BillingService";
 import { BillingRecord } from "@/types/BillingData";
@@ -297,18 +297,12 @@ const FindOriginalBill = () => {
         return;
       }
 
-      // /billing/{id} takes the numeric billingId, not the bill number typed
-      // here, so resolve the number to its id from the bill list first.
-      const match = (await getAllBillings()).find(
-        (bill) => bill.billNo?.toLowerCase() === query.toLowerCase()
-      );
-
+      const match = await getBillingByBillNo(query);
       if (!match) {
         setNotFound(true);
         return;
       }
-
-      setOriginalBill(toOriginalBill(await getBillingById(match.billingId)));
+      setOriginalBill(toOriginalBill(match));
     } catch (err) {
       console.error("Failed to look up the original bill:", err);
       setSearchError(

@@ -223,10 +223,45 @@ export const createBilling = async (payload: CreateBillingPayload) => {
 };
 
 /** Every bill for the selected pharmacy (X-Pharmacy-Id header). */
+export interface BillingPage {
+  content: BillingRecord[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export interface BillingDashboardSummary {
+  today: { billCount: number; revenue: number; pendingPayments: number };
+  salesOverview: {
+    salesByDay: { date: string; sales: number; billCount: number }[];
+    paymentStatus: { status: 'PAID' | 'PARTIAL' | 'UNPAID'; label: string; count: number }[];
+    patientVisits: { customerType: string; label: string; count: number }[];
+  };
+}
+
+export const getBillingDashboardSummary = async (): Promise<BillingDashboardSummary> => {
+  try {
+    const response = await api.get('/billing/dashboardSummary');
+    return response.data;
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch billing dashboard summary.');
+  }
+};
+
 export const getAllBillings = async (): Promise<BillingRecord[]> => {
   try {
     const response = await api.get('/billing/allBilling');
     return response.data ?? [];
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch bills.');
+  }
+};
+
+export const getBillingPage = async (params: { page: number; size: number; search?: string }): Promise<BillingPage> => {
+  try {
+    const response = await api.get('/billing/allBilling', { params });
+    return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch bills.');
   }
@@ -242,6 +277,16 @@ export const getAllBillingsByPhoneNumber = async (
     return response.data ?? [];
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch bills for this phone number.');
+  }
+};
+
+/** Looks up a pharmacy-scoped bill by its printed bill number. */
+export const getBillingByBillNo = async (billNo: string): Promise<BillingRecord | null> => {
+  try {
+    const response = await api.get('/billing/byBillNo', { params: { billNo } });
+    return response.data ?? null;
+  } catch (error) {
+    throw handleApiError(error, 'Failed to find the bill.');
   }
 };
 

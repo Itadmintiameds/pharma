@@ -3,8 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { AlertCircle, Receipt, Wallet } from "lucide-react";
 import StatCard from "@/app/components/common/StatCard";
-import { getAllBillings } from "@/services/BillingService";
-import { TodaysSalesSnapshot, getTodaysSalesSnapshot } from "./aggregations";
+import { getBillingDashboardSummary } from "@/services/BillingService";
+import { TodaysSalesSnapshot } from "./aggregations";
 
 const currency = (value: number) =>
   value.toLocaleString(undefined, { maximumFractionDigits: 0 });
@@ -26,9 +26,13 @@ const TodaysSnapshotSection = () => {
   useEffect(() => {
     let cancelled = false;
 
-    getAllBillings()
-      .then((bills) => {
-        if (!cancelled) setSnapshot(getTodaysSalesSnapshot(bills));
+    getBillingDashboardSummary()
+      .then((summary) => {
+        if (!cancelled) setSnapshot({
+          billsToday: summary.today.billCount,
+          revenueToday: summary.today.revenue,
+          pendingPayments: summary.today.pendingPayments,
+        });
       })
       .catch((err) => console.error("Failed to load billing data:", err))
       .finally(() => {

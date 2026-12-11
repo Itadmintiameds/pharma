@@ -15,14 +15,11 @@ import {
   YAxis,
 } from "recharts";
 import ChartCard from "@/app/components/common/ChartCard";
-import { getAllBillings } from "@/services/BillingService";
+import { getBillingDashboardSummary } from "@/services/BillingService";
 import { DailySeriesPoint } from "../dailySeries";
 import {
   CustomerTypeSlice,
   PaymentStatusSlice,
-  getPatientVisitBreakdown,
-  getPaymentStatusBreakdown,
-  getRevenueByDay,
 } from "./aggregations";
 
 const currency = (value: unknown) =>
@@ -102,12 +99,16 @@ const SalesOverviewSection = () => {
   useEffect(() => {
     let cancelled = false;
 
-    getAllBillings()
-      .then((bills) => {
+    getBillingDashboardSummary()
+      .then((summary) => {
         if (cancelled) return;
-        setRevenueSeries(getRevenueByDay(bills));
-        setPaymentBreakdown(getPaymentStatusBreakdown(bills));
-        setPatientVisits(getPatientVisitBreakdown(bills));
+        setRevenueSeries(summary.salesOverview.salesByDay.map((point) => ({
+          date: point.date,
+          label: new Date(`${point.date}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+          value: point.sales,
+        })));
+        setPaymentBreakdown(summary.salesOverview.paymentStatus);
+        setPatientVisits(summary.salesOverview.patientVisits as CustomerTypeSlice[]);
       })
       .catch((err) => console.error("Failed to load billing data:", err))
       .finally(() => {
