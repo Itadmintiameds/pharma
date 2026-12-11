@@ -3,13 +3,12 @@
 import React, { useEffect, useState } from "react";
 import { ArrowLeftRight, CalendarClock, Package, PackageCheck, PackageX } from "lucide-react";
 import StatCard from "@/app/components/common/StatCard";
-import { getBatchExpiryKpi, getProductStockSummary } from "@/services/InventoryService";
+import { getBatchExpiryKpi, getOutOfStockProductCount } from "@/services/InventoryService";
 import {
   getDestinationReceiptKpi,
   getSourceTransferKpi,
 } from "@/services/WarehouseDistributionService";
 import { BatchExpiryKpi } from "@/types/ProductData";
-import { getOutOfStockCount } from "../inventoryAggregations";
 
 /**
  * Total Products / Stock Received / Inter-Store Transfers / Expiring Soon /
@@ -43,9 +42,9 @@ const StockAlertsSection = () => {
         if (!cancelled) setInventoryLoading(false);
       });
 
-    getProductStockSummary()
-      .then((summaries) => {
-        if (!cancelled) setOutOfStock(getOutOfStockCount(summaries));
+    getOutOfStockProductCount()
+      .then((count) => {
+        if (!cancelled) setOutOfStock(count);
       })
       .catch((err) => console.error("Failed to load stock summary:", err))
       .finally(() => {

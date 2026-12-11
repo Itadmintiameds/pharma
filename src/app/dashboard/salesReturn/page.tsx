@@ -21,7 +21,7 @@ import CreateSalesReturn from "./components/CreateSalesReturn";
 import ReviewSalesReturn from "./components/ReviewSalesReturn";
 import SalesReturnDetails from "./components/SalesReturnDetails";
 import { CUSTOMER_TYPE_LABEL } from "@/app/dashboard/dashboardComponents/salesOverview/aggregations";
-import { getAllSalesReturn, getSalesReturnKpis } from "@/services/SalesReturnService";
+import { getSalesReturnKpis, getSalesReturnPage } from "@/services/SalesReturnService";
 import { formatAmount } from "@/utils/billingTotals";
 import { SalesReturnData, SalesReturnKpiResponse } from "@/types/SalesReturnData";
 
@@ -104,8 +104,6 @@ interface SalesReturnRow {
   returnNo: string;
   /** dd-mm-yyyy, as shown in the table. */
   returnDate: string;
-  /** yyyy-mm-dd, compared against the date filter inputs. */
-  returnDateIso: string;
   billNo: string;
   customerName: string;
   customerPhoneNo: string;
@@ -125,7 +123,6 @@ const toSalesReturnRow = (salesReturn: SalesReturnData): SalesReturnRow => ({
   id: salesReturn.salesReturnId ?? 0,
   returnNo: salesReturn.salesReturnNo ?? "—",
   returnDate: formatReturnDate(salesReturn.salesReturnDate),
-  returnDateIso: (salesReturn.salesReturnDate ?? "").split("T")[0],
   billNo: salesReturn.billNo ?? "—",
   // Null for an anonymous walk-in bill.
   customerName: salesReturn.customerName || "Walk-in Customer",
@@ -259,29 +256,6 @@ const CreateSalesReturnButton = ({
   </Button>
 );
 
-const applySalesReturnFilters = (
-  rows: SalesReturnRow[],
-  { search, fromDate, toDate, customerType }: SalesReturnFilters
-) => {
-  const query = search.trim().toLowerCase();
-  const typeLabel = customerType
-    ? CUSTOMER_TYPE_LABEL[customerType as keyof typeof CUSTOMER_TYPE_LABEL]
-    : "";
-
-  return rows.filter((row) => {
-    const returnDate = row.returnDateIso;
-    return (
-      (!query ||
-        [row.returnNo, row.billNo, row.customerName, row.customerPhoneNo].some((value) =>
-          value.toLowerCase().includes(query)
-        )) &&
-      (!fromDate || returnDate >= fromDate) &&
-      (!toDate || returnDate <= toDate) &&
-      (!typeLabel || row.customerType === typeLabel)
-    );
-  });
-};
-
 /** Centered icon + message block that replaces the table — Figma "SLR Empty State". */
 const SalesReturnEmptyState = ({
   title,
@@ -316,24 +290,37 @@ const SalesReturnContent = () => {
     useState<SalesReturnFilters>(EMPTY_FILTERS);
 
   const [kpis, setKpis] = useState<SalesReturnKpiResponse | null>(null);
+  // The current page's rows, and how many returns match across all pages.
   const [salesReturns, setSalesReturns] = useState<SalesReturnRow[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const view = searchParams.get("view");
 
-  // Keyed on the view param so returning to the list refetches: a return
-  // raised on the create flow has to show up in the table and totals behind it.
+  const hasAppliedFilters = Object.values(appliedFilters).some((value) => value.trim() !== "");
+
+  // Keyed on the view param too, so returning to the list refetches: a return
+  // raised on the create flow has to show up in the table behind it.
   useEffect(() => {
     if (view) return;
 
     // isLoading starts true for the first load; on a refetch the previous
     // rows stay up until the new ones arrive.
     let active = true;
+    const { search, fromDate, toDate, customerType } = appliedFilters;
 
-    getAllSalesReturn()
+    getSalesReturnPage({
+      page: currentPage - 1,
+      size: PAGE_SIZE,
+      search: search.trim() || undefined,
+      fromDate: fromDate || undefined,
+      toDate: toDate || undefined,
+      customerType: customerType || undefined,
+    })
       .then((data) => {
         if (!active) return;
-        setSalesReturns(data.map(toSalesReturnRow));
+        setSalesReturns((data.content ?? []).map(toSalesReturnRow));
+        setTotalCount(data.totalElements ?? 0);
         setLoadError("");
       })
       .catch((err) => {
@@ -341,10 +328,22 @@ const SalesReturnContent = () => {
         console.error("Failed to fetch sales returns:", err);
         setLoadError(err?.message || "Failed to fetch sales returns.");
         setSalesReturns([]);
+        setTotalCount(0);
       })
       .finally(() => {
         if (active) setIsLoading(false);
       });
+
+    return () => {
+      active = false;
+    };
+  }, [view, currentPage, appliedFilters]);
+
+  // The KPI cards cover every return, whatever the filters, so they only
+  // reload when coming back to the list.
+  useEffect(() => {
+    if (view) return;
+    let active = true;
 
     getSalesReturnKpis()
       .then((data) => {
@@ -370,8 +369,6 @@ const SalesReturnContent = () => {
     setAppliedFilters(EMPTY_FILTERS);
     setCurrentPage(1);
   };
-
-  const filteredReturns = applySalesReturnFilters(salesReturns, appliedFilters);
 
   const openCreateSalesReturn = () =>
     router.push("/dashboard/salesReturn?view=find-bill");
@@ -493,7 +490,7 @@ const SalesReturnContent = () => {
           <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
             {isLoading ? "Loading sales returns..." : loadError}
           </div>
-        ) : salesReturns.length === 0 ? (
+        ) : totalCount === 0 && !hasAppliedFilters ? (
           /* SLR Empty State — Figma node 4023:54119 */
           <SalesReturnEmptyState
             title="No Sales Returns Found"
@@ -505,7 +502,7 @@ const SalesReturnContent = () => {
               />
             }
           />
-        ) : filteredReturns.length === 0 ? (
+        ) : totalCount === 0 ? (
           /* SLR No-Match State — Figma node 4023:54320 */
           <SalesReturnEmptyState
             title="No Matching Sales Returns Found"
@@ -536,10 +533,7 @@ const SalesReturnContent = () => {
                       `/dashboard/salesReturn?view=details&salesReturnId=${row.id}&returnNo=${encodeURIComponent(row.returnNo)}`
                     )
                 )}
-                data={filteredReturns.slice(
-                  (currentPage - 1) * PAGE_SIZE,
-                  currentPage * PAGE_SIZE
-                )}
+                data={salesReturns}
               />
             </div>
 
@@ -548,14 +542,14 @@ const SalesReturnContent = () => {
               <p className="min-w-0 flex-1 text-p3 font-regular text-pneutral-500">
                 Showing{" "}
                 {(currentPage - 1) * PAGE_SIZE + 1}{" "}
-                to {Math.min(currentPage * PAGE_SIZE, filteredReturns.length)} of{" "}
-                {filteredReturns.length} records
+                to {Math.min(currentPage * PAGE_SIZE, totalCount)} of{" "}
+                {totalCount} records
               </p>
               <div className="[&_button]:rounded-lg [&_button]:text-label-l3 [&_button[aria-label]]:bg-secondary-300">
                 <PaginationControl
                   page={currentPage}
                   pageSize={PAGE_SIZE}
-                  totalItems={filteredReturns.length}
+                  totalItems={totalCount}
                   onPageChange={setCurrentPage}
                 />
               </div>

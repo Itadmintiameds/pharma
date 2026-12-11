@@ -4,11 +4,10 @@ import React, { useEffect, useState } from "react";
 import { Package, PackageX, Repeat, ShoppingCart, Boxes } from "lucide-react";
 import StatCard from "@/app/components/common/StatCard";
 import PurchaseOverviewSection from "../purchaseOverview/PurchaseOverviewSection";
-import { getBatchExpiryKpi, getProductStockSummary } from "@/services/InventoryService";
+import { getBatchExpiryKpi, getOutOfStockProductCount } from "@/services/InventoryService";
 import { getRequestedByKpi } from "@/services/WarehouseDistributionService";
 import { getAllPurchases } from "@/services/PurchaseServiceNew";
 import { BatchExpiryKpi } from "@/types/ProductData";
-import { getOutOfStockCount } from "../inventoryAggregations";
 import { getTotalProductsPurchased, getTotalPurchaseAmount } from "../purchaseOverview/aggregations";
 
 const currency = (value: number) =>
@@ -49,9 +48,9 @@ const WarehouseManagerDashboard = () => {
         if (!cancelled) setInventoryLoading(false);
       });
 
-    getProductStockSummary()
-      .then((summaries) => {
-        if (!cancelled) setOutOfStock(getOutOfStockCount(summaries));
+    getOutOfStockProductCount()
+      .then((count) => {
+        if (!cancelled) setOutOfStock(count);
       })
       .catch((err) => console.error("Failed to load stock summary:", err))
       .finally(() => {

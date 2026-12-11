@@ -2,11 +2,27 @@ import api from '@/utils/api';
 import { handleApiError } from '@/utils/errorHandler';
 import { DoctorRecord } from '@/types/BillingData';
 
-/** Every referring doctor for the selected pharmacy. */
-export const getAllDoctors = async (): Promise<DoctorRecord[]> => {
+/** One page of the selected pharmacy's referring doctors, by name. */
+export interface DoctorPage {
+  content: DoctorRecord[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+/**
+ * page is zero-based; size defaults to 20 on the server (max 100). search
+ * matches the doctor's name, ignoring case, spaces and punctuation.
+ */
+export const getDoctorPage = async (params: {
+  page: number;
+  size: number;
+  search?: string;
+}): Promise<DoctorPage> => {
   try {
-    const response = await api.get('/doctor/allDoctor');
-    return response.data ?? [];
+    const response = await api.get('/doctor/allDoctor', { params });
+    return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch doctors.');
   }

@@ -16,11 +16,9 @@ import {
   getProductDetails,
   // getProductExpiryKpi, // old product-level expiry KPI (kept for reference)
   getBatchExpiryKpi,
-  getProductStockSummary,
+  getProductStockFilterOptions,
+  getProductStockSummaryPage,
 } from "@/services/InventoryService";
-import { getInventorySalesReport } from "@/services/AuditReports/InventorySalesService";
-import { usePharmacyStore } from "@/store/pharmacyStore";
-import { useWarehouseStore } from "@/store/warehouseStore";
 import { packageSmallestUnitName } from "@/types/ProductData";
 import type {
   // ProductExpiryKpi, // old product-level expiry KPI type (kept for reference)
@@ -28,13 +26,16 @@ import type {
   ProductBatchDetails,
   ProductDetails,
   ProductPackageDetails,
+  ProductStockFilterOptions,
   ProductStockSummary,
+  ProductStockSummaryParams,
   StockStatus,
 } from "@/types/ProductData";
 import Image from "next/image";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import EditProductView from "./component/EditProductView";
 import { useModulePermissions } from "@/hooks/useModulePermissions";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
 interface StatCard {
   /** Field on the batch expiry-KPI payload that supplies this card's count. */
@@ -128,8 +129,9 @@ const statCards: StatCard[] = [
   },
 ];
 
-// Status is a fixed enum from the API; categories and manufacturers are derived
-// from whatever the stock-summary payload actually contains.
+// Status is a fixed enum from the API (Low Stock and Slow Moving are worked out
+// on the server too); categories and manufacturers come from
+// /stock-summary/filter-options.
 const statusOptions = [
   { label: "All Status", value: "all" },
   { label: "Active", value: "ACTIVE" },
@@ -139,21 +141,6 @@ const statusOptions = [
   { label: "Low Stock", value: "LOW_STOCK" },
   { label: "Slow Moving", value: "SLOW_MOVING" },
 ];
-
-/**
- * Slow Moving: in stock, and no more than SLOW_MOVING_MAX_UNITS net smallest
- * units sold in the last SLOW_MOVING_DAYS days (no sales at all counts too).
- */
-const SLOW_MOVING_DAYS = 30;
-const SLOW_MOVING_MAX_UNITS = 5;
-
-/** Local date as YYYY-MM-DD, the format the report filters take. */
-const toYmd = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
-/** Sales report rows only carry the product name, so that's the join key. */
-const productKey = (name: string | null | undefined) =>
-  (name ?? "").trim().toLowerCase();
 
 const PAGE_SIZE = 10;
 const NEAR_EXPIRY_DAYS = 30;
@@ -568,7 +555,7 @@ const DEFAULT_ADVANCED_FILTERS: AdvancedFilters = {
   hasNearExpiry: false,
 };
 
-/** Upper bound (inclusive) for the "Low" stock bucket. */
+/** Upper bound (inclusive) for the "Low" stock bucket; the server's LOW_STOCK_MAX. */
 const LOW_STOCK_MAX = 10;
 
 /** Config that tells the shared FilterPanel what to render for this table. */
@@ -616,19 +603,41 @@ const Page = () => {
   );
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  const [products, setProducts] = useState<ProductStockSummary[]>([]);
+  // The search box queries the server once typing pauses. Whenever the
+  // applied term changes, the page goes back to 1 in the same render, so
+  // only one request goes out.
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const [appliedSearch, setAppliedSearch] = useState("");
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch);
+    setCurrentPage(1);
+  }
+
+  // Any other filter change also collapses the result set, so it jumps back to
+  // page 1 too, so the user isn't stranded on a page that no longer exists.
+  const changeCategory = (value: string) => {
+    setCategory(value);
+    setCurrentPage(1);
+  };
+  const changeStatus = (value: string) => {
+    setStatus(value);
+    setCurrentPage(1);
+  };
+  const changeManufacturer = (value: string) => {
+    setManufacturer(value);
+    setCurrentPage(1);
+  };
+  const changeAdvancedFilters = (value: AdvancedFilters) => {
+    setAdvancedFilters(value);
+    setCurrentPage(1);
+  };
+
+  // The current page's rows, and how many rows match across all pages.
+  const [pageData, setPageData] = useState<ProductStockSummary[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [filterOptions, setFilterOptions] = useState<ProductStockFilterOptions | null>(null);
   const [kpi, setKpi] = useState<BatchExpiryKpi | null>(null);
-  // Net units sold per product (by name) over the slow-moving window; null
-  // until first needed, since it costs a report query.
-  const [unitsSold, setUnitsSold] = useState<Map<string, number> | null>(null);
-  const [unitsSoldLoading, setUnitsSoldLoading] = useState(false);
-  // Stops a failed fetch from retrying on every render.
-  const [unitsSoldFailed, setUnitsSoldFailed] = useState(false);
-  const pharmacyId = usePharmacyStore(
-    (state) => state.selectedPharmacy?.pharmacyId ?? ""
-  );
-  const actingAsWarehouse = useWarehouseStore((state) => state.actingAsWarehouse);
   // PRODUCTS / PRODUCTS / EDIT — what PUT /product/{id}/edit is guarded by.
   // Super Admin always passes.
   const { canEdit } = useModulePermissions("PRODUCTS");
@@ -640,23 +649,62 @@ const Page = () => {
   } | null>(null);
   // Bumped after an edit so the list and any expanded variant tables reload.
   const [refreshKey, setRefreshKey] = useState(0);
+  // A reload after an edit swaps the rows in place instead of blanking the
+  // table, so the user keeps their expanded rows.
+  const lastRefreshKey = useRef(0);
+
+  const query = useMemo<ProductStockSummaryParams>(() => {
+    const { stock, expiryWithin, hasExpired, hasNearExpiry } = advancedFilters;
+    return {
+      page: currentPage - 1,
+      size: PAGE_SIZE,
+      search: appliedSearch || undefined,
+      categoryId: category !== "all" ? Number(category) : undefined,
+      status:
+        status !== "all" ? (status as ProductStockSummaryParams["status"]) : undefined,
+      manufacturer: manufacturer !== "all" ? manufacturer : undefined,
+      stockLevel: stock !== "all" ? stock : undefined,
+      expiryWithinDays: expiryWithin !== "all" ? Number(expiryWithin) : undefined,
+      hasExpired: hasExpired || undefined,
+      hasNearExpiry: hasNearExpiry || undefined,
+    };
+  }, [currentPage, appliedSearch, category, status, manufacturer, advancedFilters]);
 
   useEffect(() => {
-    const load = async () => {
-      // Only the first load blanks the table; a refresh after an edit swaps
-      // the rows in place so the user keeps their page and expanded rows.
-      if (refreshKey === 0) setLoading(true);
-      try {
-        const data = await getProductStockSummary();
-        setProducts(data);
-      } catch (error) {
-        console.error("Unable to fetch product stock summary", error);
-      } finally {
-        setLoading(false);
-      }
-    };
+    let active = true;
+    if (refreshKey !== lastRefreshKey.current) lastRefreshKey.current = refreshKey;
+    else setLoading(true);
 
-    load();
+    getProductStockSummaryPage(query)
+      .then((res) => {
+        if (!active) return;
+        setPageData(res.data ?? []);
+        setTotalCount(res.count ?? 0);
+      })
+      .catch((error) => {
+        if (active) console.error("Unable to fetch product stock summary", error);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [query, refreshKey]);
+
+  // Category / manufacturer choices; reloaded after an edit, which can change
+  // a product's manufacturer.
+  useEffect(() => {
+    let active = true;
+    getProductStockFilterOptions()
+      .then((options) => {
+        if (active) setFilterOptions(options);
+      })
+      .catch((error) => console.error("Unable to fetch product filter options", error));
+    return () => {
+      active = false;
+    };
   }, [refreshKey]);
 
   useEffect(() => {
@@ -674,118 +722,23 @@ const Page = () => {
     load();
   }, []);
 
-  // Fetched once, the first time Slow Moving is picked.
-  useEffect(() => {
-    if (status !== "SLOW_MOVING" || unitsSold || unitsSoldLoading || unitsSoldFailed)
-      return;
-
-    const load = async () => {
-      setUnitsSoldLoading(true);
-      try {
-        const to = new Date();
-        const from = new Date();
-        from.setDate(from.getDate() - (SLOW_MOVING_DAYS - 1));
-        const report = await getInventorySalesReport({
-          fromDate: toYmd(from),
-          toDate: toYmd(to),
-          // Same location the stock list is for; a warehouse has no sales of
-          // its own, so it falls back to every pharmacy.
-          pharmacyIds: pharmacyId && !actingAsWarehouse ? [pharmacyId] : undefined,
-          unpaged: true,
-        });
-        const sold = new Map<string, number>();
-        report.productSalesDetails.data.forEach((row) => {
-          const key = productKey(row.productName);
-          sold.set(key, (sold.get(key) ?? 0) + row.netSaleQuantity);
-        });
-        setUnitsSold(sold);
-      } catch (error) {
-        console.error("Unable to fetch sales for slow-moving filter", error);
-        setUnitsSoldFailed(true);
-      } finally {
-        setUnitsSoldLoading(false);
-      }
-    };
-
-    load();
-  }, [status, unitsSold, unitsSoldLoading, unitsSoldFailed, pharmacyId, actingAsWarehouse]);
-
-  // Category options: one entry per distinct category present in the data.
-  const categoryOptions = useMemo(() => {
-    const seen = new Map<number, string>();
-    products.forEach((p) => {
-      if (p.productCategoryId != null && !seen.has(p.productCategoryId)) {
-        seen.set(p.productCategoryId, p.productCategoryName);
-      }
-    });
-    return [
+  const categoryOptions = useMemo(
+    () => [
       { label: "All Categories", value: "all" },
-      ...[...seen].map(([id, name]) => ({ label: name, value: String(id) })),
-    ];
-  }, [products]);
+      ...(filterOptions?.categories ?? []).map((c) => ({
+        label: c.productCategoryName,
+        value: String(c.productCategoryId),
+      })),
+    ],
+    [filterOptions]
+  );
 
-  // Manufacturer options: distinct non-null manufacturer names.
-  const manufacturerOptions = useMemo(() => {
-    const seen = new Set<string>();
-    products.forEach((p) => {
-      if (p.manufacturerName?.trim()) seen.add(p.manufacturerName);
-    });
-    return [
+  const manufacturerOptions = useMemo(
+    () => [
       { label: "All Manufacturers", value: "all" },
-      ...[...seen].map((name) => ({ label: name, value: name })),
-    ];
-  }, [products]);
-
-  const filteredProducts = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const { stock, expiryWithin, hasExpired, hasNearExpiry } = advancedFilters;
-    return products.filter((p) => {
-      if (category !== "all" && String(p.productCategoryId) !== category)
-        return false;
-      if (status === "LOW_STOCK") {
-        // Not an API status — derived from stock, same band as the Stock filter.
-        if (!(p.totalStock > 0 && p.totalStock <= LOW_STOCK_MAX)) return false;
-      } else if (status === "SLOW_MOVING") {
-        // Until sales load there's nothing to judge by, so show nothing.
-        if (!unitsSold || p.totalStock <= 0) return false;
-        if ((unitsSold.get(productKey(p.productName)) ?? 0) > SLOW_MOVING_MAX_UNITS)
-          return false;
-      } else if (status !== "all" && p.overallStatus !== status) return false;
-      if (manufacturer !== "all" && p.manufacturerName !== manufacturer)
-        return false;
-      if (query) {
-        const haystack =
-          `${p.productName} ${p.productId} ${p.brandName ?? ""}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-
-      // Advanced filters
-      if (stock === "out" && p.totalStock > 0) return false;
-      if (
-        stock === "low" &&
-        !(p.totalStock > 0 && p.totalStock <= LOW_STOCK_MAX)
-      )
-        return false;
-      if (expiryWithin !== "all") {
-        if (!p.nearestExpiryDate) return false;
-        if (daysUntil(p.nearestExpiryDate) > Number(expiryWithin)) return false;
-      }
-      if (hasExpired && p.expiredBatches <= 0) return false;
-      if (hasNearExpiry && p.nearExpiryBatches <= 0) return false;
-
-      return true;
-    });
-  }, [products, search, category, status, manufacturer, advancedFilters, unitsSold]);
-
-  // Any filter/search change collapses the result set — jump back to page 1 so
-  // the user isn't stranded on a now-empty page.
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, category, status, manufacturer, advancedFilters]);
-
-  const pageData = filteredProducts.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
+      ...(filterOptions?.manufacturers ?? []).map((name) => ({ label: name, value: name })),
+    ],
+    [filterOptions]
   );
 
   // The summary API knows nothing of minimum stock levels, so an Active
@@ -952,7 +905,7 @@ const Page = () => {
             <Dropdown
               options={categoryOptions}
               value={category}
-              onChange={setCategory}
+              onChange={changeCategory}
               placeholder="All Categories"
             />
           </div>
@@ -961,7 +914,7 @@ const Page = () => {
             <Dropdown
               options={statusOptions}
               value={status}
-              onChange={setStatus}
+              onChange={changeStatus}
               placeholder="All Status"
             />
           </div>
@@ -970,7 +923,7 @@ const Page = () => {
             <Dropdown
               options={manufacturerOptions}
               value={manufacturer}
-              onChange={setManufacturer}
+              onChange={changeManufacturer}
               placeholder="All Manufacturers"
             />
           </div>
@@ -979,8 +932,8 @@ const Page = () => {
             sections={PRODUCT_FILTER_SECTIONS}
             value={advancedFilters}
             defaults={DEFAULT_ADVANCED_FILTERS}
-            onApply={(v) => setAdvancedFilters(v as AdvancedFilters)}
-            onReset={() => setAdvancedFilters(DEFAULT_ADVANCED_FILTERS)}
+            onApply={(v) => changeAdvancedFilters(v as AdvancedFilters)}
+            onReset={() => changeAdvancedFilters(DEFAULT_ADVANCED_FILTERS)}
           />
         </div>
 
@@ -990,12 +943,12 @@ const Page = () => {
           rowKey={(p) => p.productId}
           headerVariant="primary"
           container="card"
-          loading={loading || (status === "SLOW_MOVING" && unitsSoldLoading)}
+          loading={loading}
           renderExpanded={renderProductPackages}
           pagination={{
             page: currentPage,
             pageSize: PAGE_SIZE,
-            totalItems: filteredProducts.length,
+            totalItems: totalCount,
             onPageChange: setCurrentPage,
           }}
         />

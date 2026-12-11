@@ -161,9 +161,49 @@ export interface ProductStockSummary {
   overallStatus: StockStatus;
 }
 
+/** One page of /product/stock-summary; count is the total across all pages. */
 export interface ProductStockSummaryResponse {
   data: ProductStockSummary[];
   count: number;
+  message: string;
+  page: number;
+  size: number;
+  totalPages: number;
+}
+
+/** /product/stock-summary/organization: every product, not paged. */
+export interface ProductStockSummaryListResponse {
+  data: ProductStockSummary[];
+  count: number;
+  message: string;
+}
+
+/** Query params of /product/stock-summary. Every filter is optional. */
+export interface ProductStockSummaryParams {
+  /** Zero-based. */
+  page: number;
+  /** Max 100. */
+  size: number;
+  /** Product / brand name. */
+  search?: string;
+  categoryId?: number;
+  /** A StockStatus, or LOW_STOCK / SLOW_MOVING. */
+  status?: StockStatus | "LOW_STOCK" | "SLOW_MOVING";
+  manufacturer?: string;
+  stockLevel?: "low" | "out";
+  expiryWithinDays?: number;
+  hasExpired?: boolean;
+  hasNearExpiry?: boolean;
+}
+
+/** GET /product/stock-summary/filter-options */
+export interface ProductStockFilterOptions {
+  categories: { productCategoryId: number; productCategoryName: string }[];
+  manufacturers: string[];
+}
+
+export interface ProductStockFilterOptionsResponse {
+  data: ProductStockFilterOptions;
   message: string;
 }
 

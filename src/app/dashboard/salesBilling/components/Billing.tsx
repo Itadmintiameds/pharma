@@ -40,14 +40,14 @@ import BillingItemsTable, {
 import { ProductService } from "@/services/ProductService";
 import { getCustomersByPhone } from "@/services/CustomerService";
 import { PRESCRIPTION_MAX_BYTES } from "@/services/BillingService";
-import { getAllDoctors, createDoctor } from "@/services/DoctorService";
+import { createDoctor } from "@/services/DoctorService";
+import { useDoctorOptions } from "@/hooks/useDoctorOptions";
 import {
   BillLine,
   BillableProduct,
   CustomerInfo,
   CustomerRecord,
   CustomerType,
-  DoctorRecord,
 } from "@/types/BillingData";
 import {
   billDiscountBothWays,
@@ -296,9 +296,18 @@ const Billing: React.FC<BillingProps> = ({
   const [isLookingUpCustomers, setIsLookingUpCustomers] = useState(false);
   const [isAddingNewCustomer, setIsAddingNewCustomer] = useState(false);
 
-  // Referring doctors
-  const [doctors, setDoctors] = useState<DoctorRecord[]>([]);
-  const [isLoadingDoctors, setIsLoadingDoctors] = useState(false);
+  // Referring doctors: 10 at a time, the next page as the menu is scrolled,
+  // searched on the server as the user types.
+  const {
+    doctors,
+    findDoctor,
+    addDoctor,
+    setSearch: setDoctorSearch,
+    loadMore: loadMoreDoctors,
+    hasMore: hasMoreDoctors,
+    isLoading: isLoadingDoctors,
+    isLoadingMore: isLoadingMoreDoctors,
+  } = useDoctorOptions();
   const [isAddingNewDoctor, setIsAddingNewDoctor] = useState(false);
   const [newDoctorName, setNewDoctorName] = useState("");
 
@@ -352,20 +361,6 @@ const Billing: React.FC<BillingProps> = ({
     fetchBatches();
   }, []);
 
-  // Referring doctors for this pharmacy, loaded once.
-  useEffect(() => {
-    const fetchDoctors = async () => {
-      setIsLoadingDoctors(true);
-      try {
-        setDoctors(await getAllDoctors());
-      } catch (err) {
-        console.error("Failed to fetch doctors:", err);
-      } finally {
-        setIsLoadingDoctors(false);
-      }
-    };
-    fetchDoctors();
-  }, []);
 
   const setField = <K extends keyof CustomerInfo>(
     key: K,
@@ -395,9 +390,17 @@ const Billing: React.FC<BillingProps> = ({
     : knownCustomers.find((c) => c.customerId === customer.customerId);
   const patientNoOnRecord = patientNoOf(patientOnRecord);
 
+  // "Add New" leads, since the list below it only fills in as it is scrolled.
+  // The chosen doctor is kept in the list, named from the bill, when a search
+  // or a later page has left them out, so the field can still show them.
+  const selectedDoctorMissing =
+    customer.doctorId != null && !doctors.some((d) => d.doctorId === customer.doctorId);
   const doctorOptions: DropdownOption[] = [
-    ...doctors.map((d) => ({ label: d.doctorName, value: d.doctorId })),
     { label: "+ Add New Doctor", value: "ADD_NEW" },
+    ...(selectedDoctorMissing && customer.referredBy
+      ? [{ label: customer.referredBy, value: customer.doctorId as number }]
+      : []),
+    ...doctors.map((d) => ({ label: d.doctorName, value: d.doctorId })),
   ];
 
   /**
@@ -471,7 +474,10 @@ const Billing: React.FC<BillingProps> = ({
       setCustomer((prev) => ({ ...prev, doctorId: null, referredBy: "" }));
       return;
     }
-    const picked = doctors.find((d) => d.doctorId === Number(value));
+    const picked = findDoctor(Number(value));
+    // Picking the already-selected doctor again (kept in the list from the
+    // bill) leaves the field as it is.
+    if (!picked && Number(value) === customer.doctorId) return;
     setCustomer((prev) => ({
       ...prev,
       doctorId: picked?.doctorId ?? null,
@@ -555,7 +561,7 @@ const Billing: React.FC<BillingProps> = ({
     if (!newDoctorName.trim()) return null;
 
     const created = await createDoctor(newDoctorName.trim());
-    setDoctors((prev) => [...prev, created]);
+    addDoctor(created);
     setIsAddingNewDoctor(false);
     setNewDoctorName("");
     setCustomer((prev) => ({
@@ -848,6 +854,10 @@ const Billing: React.FC<BillingProps> = ({
                   onChange={handleDoctorSelect}
                   isLoading={isLoadingDoctors}
                   searchable
+                  onSearchChange={setDoctorSearch}
+                  onLoadMore={loadMoreDoctors}
+                  hasMore={hasMoreDoctors}
+                  isLoadingMore={isLoadingMoreDoctors}
                 />
               ) : (
                 <Input

@@ -55,7 +55,26 @@ interface DropdownProps {
    * another one and needs a way back, the way an Input uses `rightIcon`.
    */
   labelAction?: React.ReactNode;
+  /**
+   * Server-side search for a searchable field: called with what is typed, and
+   * `options` are then shown as given, not filtered here. Debounce in the caller.
+   */
+  onSearchChange?: (query: string) => void;
+  /**
+   * Infinite scroll: called when the open menu is scrolled near its end while
+   * `hasMore` is true and nothing is loading. Append the next page to `options`.
+   */
+  onLoadMore?: () => void;
+  hasMore?: boolean;
+  /**
+   * A search or next page is on its way. Unlike `isLoading` it leaves the
+   * field usable, and shows a "Loading..." row at the end of the menu.
+   */
+  isLoadingMore?: boolean;
 }
+
+/** How close (px) to the menu's end a scroll asks for the next page. */
+const LOAD_MORE_THRESHOLD = 40;
 
 const Dropdown: React.FC<DropdownProps> = ({
   label,
@@ -80,6 +99,10 @@ const Dropdown: React.FC<DropdownProps> = ({
   menuPlacement = 'bottom',
   menuStrategy = 'absolute',
   labelAction,
+  onSearchChange,
+  onLoadMore,
+  hasMore = false,
+  isLoadingMore = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -222,9 +245,27 @@ const Dropdown: React.FC<DropdownProps> = ({
     }
   };
 
-  const matchingOptions = dynamicOptions.filter((option) =>
-    option.label.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // With server-side search the options already are the matches.
+  const matchingOptions = onSearchChange
+    ? dynamicOptions
+    : dynamicOptions.filter((option) =>
+        option.label.toLowerCase().includes(searchQuery.toLowerCase())
+      );
+
+  /** Hands every change of the typed query to a server-side search. */
+  const onSearchChangeRef = useRef(onSearchChange);
+  useEffect(() => {
+    onSearchChangeRef.current = onSearchChange;
+  });
+  useEffect(() => {
+    onSearchChangeRef.current?.(searchQuery);
+  }, [searchQuery]);
+
+  const handleMenuScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    if (!onLoadMore || !hasMore || isLoadingMore) return;
+    const { scrollTop, clientHeight, scrollHeight } = event.currentTarget;
+    if (scrollTop + clientHeight >= scrollHeight - LOAD_MORE_THRESHOLD) onLoadMore();
+  };
 
   // "All" means every option, not every match, so it is left out of a search.
   const filteredOptions =
@@ -543,10 +584,10 @@ const Dropdown: React.FC<DropdownProps> = ({
                 )
           )}
         >
-          <div ref={menuRef} className="overflow-y-auto flex-1">
+          <div ref={menuRef} className="overflow-y-auto flex-1" onScroll={handleMenuScroll}>
             {filteredOptions.length === 0 ? (
               <div className="p-3 text-sm text-pneutral-500 text-center">
-                No options found
+                {isLoadingMore ? "Loading..." : "No options found"}
               </div>
             ) : (
               filteredOptions.map((option, index) => {
@@ -597,6 +638,9 @@ const Dropdown: React.FC<DropdownProps> = ({
                   </div>
                 );
               })
+            )}
+            {isLoadingMore && filteredOptions.length > 0 && (
+              <div className="p-2 text-sm text-pneutral-500 text-center">Loading...</div>
             )}
           </div>
         </div>

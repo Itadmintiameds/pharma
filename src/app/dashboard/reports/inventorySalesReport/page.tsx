@@ -23,7 +23,7 @@ import {
   downloadInventorySalesExport,
   getInventorySalesReport,
 } from "@/services/AuditReports/InventorySalesService";
-import { getAllDoctors } from "@/services/DoctorService";
+import { useDoctorOptions } from "@/hooks/useDoctorOptions";
 import { ProductMasterService } from "@/services/ProductMasterService";
 import { ProductService } from "@/services/ProductService";
 import type {
@@ -193,8 +193,19 @@ const InventorySalesReportPage = () => {
   const [schedules, setSchedules] = useState<string[]>([]);
   const [gstOptions, setGstOptions] = useState<DropdownOption[]>([]);
   const [gstLoading, setGstLoading] = useState(true);
-  const [doctorOptions, setDoctorOptions] = useState<DropdownOption[]>([]);
-  const [doctorsLoading, setDoctorsLoading] = useState(true);
+  // Referred By: 10 doctors at a time, the next page as the menu is scrolled,
+  // searched on the server as the user types.
+  const {
+    doctorsWithSelected,
+    setSearch: setDoctorSearch,
+    loadMore: loadMoreDoctors,
+    hasMore: hasMoreDoctors,
+    isLoading: doctorsLoading,
+    isLoadingMore: doctorsLoadingMore,
+  } = useDoctorOptions();
+  const doctorOptions: DropdownOption[] = doctorsWithSelected(
+    referredBy ? Number(referredBy) : null
+  ).map((d) => ({ label: d.doctorName, value: String(d.doctorId) }));
 
   useEffect(() => {
     let active = true;
@@ -214,19 +225,7 @@ const InventorySalesReportPage = () => {
         if (active) setGstLoading(false);
       }
     };
-    const fetchDoctors = async () => {
-      try {
-        const doctors = await getAllDoctors();
-        if (!active) return;
-        setDoctorOptions(doctors.map((d) => ({ label: d.doctorName, value: String(d.doctorId) })));
-      } catch (error) {
-        console.error("Unable to fetch doctors", error);
-      } finally {
-        if (active) setDoctorsLoading(false);
-      }
-    };
     fetchGstRates();
-    fetchDoctors();
     return () => {
       active = false;
     };
@@ -760,6 +759,10 @@ const InventorySalesReportPage = () => {
                 searchable
                 clearable
                 isLoading={doctorsLoading}
+                onSearchChange={setDoctorSearch}
+                onLoadMore={loadMoreDoctors}
+                hasMore={hasMoreDoctors}
+                isLoadingMore={doctorsLoadingMore}
               />
 
               <Dropdown
