@@ -1,4 +1,5 @@
 import api from "@/utils/api";
+import type { UserData } from "@/types/UserData";
 
 export const getAllModules = async () => {
   const response = await api.get('/modules/all');
@@ -109,7 +110,60 @@ export const getAllUsers = async () => {
         return null;
     }
   }
-  
+
+/** One page of GET /user/page. page is zero-based. */
+export interface UserPage {
+  content: UserData[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export interface UserPageParams {
+  /** Zero-based. */
+  page: number;
+  size: number;
+  /** Name, email or employee ID. */
+  search?: string;
+  /** Stored role name, as getUserFilterOptions lists it. */
+  role?: string;
+  /** Pharmacy city. */
+  location?: string;
+  /** "Active" or "Inactive"; a user with no status counts as Inactive. */
+  status?: string;
+  /** By full name; omitted keeps the server's default order. */
+  sort?: "asc" | "desc";
+}
+
+/**
+ * One page of the user list, searched, filtered and sorted on the server.
+ * Super Admins are only included for a Super Admin caller. /user/all stays
+ * for the screens that need every user at once.
+ */
+export const getUserPage = async (params: UserPageParams): Promise<UserPage> => {
+  // Only the keys that carry a value travel, so an empty filter is not sent.
+  const query = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== "")
+  );
+  const response = await api.get("/user/page", { params: query });
+  return response.data;
+};
+
+/** Choices for the role and location filters of the user list. */
+export interface UserFilterOptions {
+  roles: string[];
+  locations: string[];
+}
+
+export const getUserFilterOptions = async (): Promise<UserFilterOptions> => {
+  const response = await api.get("/user/filter-options");
+  return {
+    roles: response.data?.roles ?? [],
+    locations: response.data?.locations ?? [],
+  };
+};
+
 /** One row of /user/names. */
 export interface UserNameOption {
   userId: string;

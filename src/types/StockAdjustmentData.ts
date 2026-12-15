@@ -26,6 +26,25 @@ export interface StockAdjustmentData {
   modifiedAt?: string;
 }
 
+/** GET /stock-adjustment/allStockAdjustment. page is zero-based. */
+export interface StockAdjustmentPage {
+  content: StockAdjustmentData[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export interface StockAdjustmentPageParams {
+  /** Zero-based. */
+  page: number;
+  size: number;
+  /** Adjustment no., product name or batch no. */
+  search?: string;
+  /** Exact reason; omit for all. */
+  reason?: string;
+}
+
 export interface StockAdjustmentKpiResponse {
   totalStockAdjustments: number;
   totalStockValue: number;

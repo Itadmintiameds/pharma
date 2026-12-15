@@ -22,6 +22,12 @@ import {
 import { StatusBadge } from "./components/ReceiptParts";
 import VerifyStockReturnReciept from "./components/VerifyStockReturnReciept";
 import StockReturnRecieptDetails from "./components/StockReturnRecieptDetails";
+import {
+  getWarehouseReturnById,
+  getWarehouseReturnPage,
+} from "@/services/WarehouseStockReturnService";
+import { getUserPharmacies } from "@/services/PharmacyService";
+import type { WarehouseReturn } from "@/types/WarehouseStockReturn";
 
 const LIST_PATH = "/dashboard/StockReturnReciept";
 const PAGE_SIZE = 10;
@@ -44,17 +50,53 @@ const DEFAULT_FILTERS: Filters = {
   dateTo: "",
 };
 
-const matchesFilters = (row: IncomingStockReturn, filters: Filters): boolean => {
-  const query = filters.search.trim().toLowerCase();
-  const dispatchDate = row.dispatchedAt.split("T")[0];
-  if (query && !row.returnNo.toLowerCase().includes(query)) return false;
-  if (filters.pharmacy !== "" && row.fromPharmacy !== filters.pharmacy) return false;
-  if (filters.type !== "" && row.source !== filters.type) return false;
-  if (filters.status !== "" && row.status !== filters.status) return false;
-  if (filters.dateFrom && dispatchDate < filters.dateFrom) return false;
-  if (filters.dateTo && dispatchDate > filters.dateTo) return false;
-  return true;
-};
+/** The applied filters as /warehouse-return/getAll query params. */
+const toPageParams = (filters: Filters) => ({
+  search: filters.search,
+  // The dropdown's value is the source key; the stored type is its label.
+  stockReturnType:
+    filters.type !== ""
+      ? SOURCE_LABELS[filters.type as StockReturnSource] ?? String(filters.type)
+      : undefined,
+  // The screen says "Completed"; the server's value is "Complete".
+  status:
+    filters.status === ""
+      ? undefined
+      : filters.status === "Completed"
+        ? "Complete"
+        : String(filters.status),
+  fromDate: filters.dateFrom || undefined,
+  toDate: filters.dateTo || undefined,
+  fromPharmacyId: filters.pharmacy !== "" ? String(filters.pharmacy) : undefined,
+});
+
+/** One return from the API as the screen's row. */
+const toIncomingReturn = (
+  item: WarehouseReturn,
+  pharmacyNames: Map<string, string>
+): IncomingStockReturn => ({
+  id: String(item.warehouseReturnId),
+  returnNo: item.stockReturnNo || "",
+  source: (item.stockReturnType as StockReturnSource) || "PHARMACY_INVENTORY",
+  fromPharmacy:
+    (item.fromPharmacyId && pharmacyNames.get(item.fromPharmacyId)) ||
+    item.fromPharmacyId ||
+    "Unknown Pharmacy",
+  createdAt: item.stockReturnDate || "",
+  dispatchedAt: item.stockReturnDate || "",
+  createdBy: "Admin User",
+  status: item.stockReturnStatus?.toLowerCase() === "complete" ? "Completed" : "Pending Receipt",
+  lines: (item.warehouseReturnDetails || []).map((detail, index) => ({
+    id: String(detail.warehouseReturnDetailId || index),
+    productName: (detail as any).productName || `Product ${detail.productId}`,
+    batchNo: (detail as any).batchNo || `Batch ${detail.batchId}`,
+    batchId: String(detail.batchId || ""),
+    expiryDate: (detail as any).expiryDate || "",
+    purchaseUnitLabel: (detail as any).purchaseUnitLabel || "Unit",
+    dispatchedQty: detail.dispatchQuantity ?? detail.returnQuantity ?? 0,
+    receivedQty: detail.receivedQuantity,
+  })),
+});
 
 const TYPE_OPTIONS = (Object.keys(SOURCE_LABELS) as StockReturnSource[]).map((source) => ({
   label: SOURCE_LABELS[source],
@@ -77,44 +119,28 @@ const StockReturnRecieptContent = () => {
   const selectedId = searchParams.get("id");
   const currentUserName = useCurrentUserName("Warehouse User");
 
+  // Only the page on screen; totalCount is every match on the server.
   const [returns, setReturns] = useState<IncomingStockReturn[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [totalCount, setTotalCount] = useState(0);
+  // Pharmacy id → name, for the From Pharmacy column and the pharmacy filter.
+  // Null until loaded; the list waits for it so names show on the first paint.
+  const [pharmacyNames, setPharmacyNames] = useState<Map<string, string> | null>(null);
+  // A return opened by URL that isn't on the page on screen (e.g. after a reload).
+  const [openedReturn, setOpenedReturn] = useState<IncomingStockReturn | null>(null);
 
   useEffect(() => {
-    Promise.all([
-      import("@/services/WarehouseStockReturnService").then((m) => m.getAllWarehouseReturns()),
-      import("@/services/PharmacyService").then((m) => m.getUserPharmacies()),
-    ])
-      .then(([returnsData, pharmacies]) => {
-        const pharmacyMap = new Map(pharmacies.map((p) => [p.pharmacyId, p.pharmacyName]));
-
-        const mapped: IncomingStockReturn[] = returnsData.map((item) => ({
-          id: String(item.warehouseReturnId),
-          returnNo: item.stockReturnNo || "",
-          source: (item.stockReturnType as StockReturnSource) || "PHARMACY_INVENTORY",
-          fromPharmacy:
-            (item.fromPharmacyId && pharmacyMap.get(item.fromPharmacyId)) ||
-            item.fromPharmacyId ||
-            "Unknown Pharmacy",
-          createdAt: item.stockReturnDate || "",
-          dispatchedAt: item.stockReturnDate || "",
-          createdBy: "Admin User",
-          status: item.stockReturnStatus?.toLowerCase() === "complete" ? "Completed" : "Pending Receipt",
-          lines: (item.warehouseReturnDetails || []).map((detail, index) => ({
-            id: String(detail.warehouseReturnDetailId || index),
-            productName: (detail as any).productName || `Product ${detail.productId}`,
-            batchNo: (detail as any).batchNo || `Batch ${detail.batchId}`,
-            batchId: String(detail.batchId || ""),
-            expiryDate: (detail as any).expiryDate || "",
-            purchaseUnitLabel: (detail as any).purchaseUnitLabel || "Unit",
-            dispatchedQty: detail.dispatchQuantity ?? detail.returnQuantity ?? 0,
-            receivedQty: detail.receivedQuantity,
-          })),
-        }));
-        setReturns(mapped);
+    let active = true;
+    getUserPharmacies()
+      .then((pharmacies) => {
+        if (active) setPharmacyNames(new Map(pharmacies.map((p) => [p.pharmacyId, p.pharmacyName])));
       })
-      .catch(console.error)
-      .finally(() => setIsLoading(false));
+      .catch((error) => {
+        console.error(error);
+        if (active) setPharmacyNames(new Map());
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // The filter row only takes effect on Search, as the design's button implies.
@@ -122,18 +148,33 @@ const StockReturnRecieptContent = () => {
   const [appliedFilters, setAppliedFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [currentPage, setCurrentPage] = useState(1);
 
+  // The page on screen, searched and filtered on the server.
+  useEffect(() => {
+    if (!pharmacyNames) return;
+    let active = true;
+    getWarehouseReturnPage({
+      ...toPageParams(appliedFilters),
+      page: currentPage - 1,
+      size: PAGE_SIZE,
+    })
+      .then((data) => {
+        if (!active) return;
+        setReturns((data.content ?? []).map((item) => toIncomingReturn(item, pharmacyNames)));
+        setTotalCount(data.totalElements ?? 0);
+      })
+      .catch(console.error);
+    return () => {
+      active = false;
+    };
+  }, [pharmacyNames, appliedFilters, currentPage]);
+
   const pharmacyOptions = useMemo(
     () =>
-      Array.from(new Set(returns.map((row) => row.fromPharmacy))).map((name) => ({
-        label: name,
-        value: name,
+      Array.from(pharmacyNames ?? []).map(([pharmacyId, pharmacyName]) => ({
+        label: pharmacyName,
+        value: pharmacyId,
       })),
-    [returns]
-  );
-
-  const filteredReturns = useMemo(
-    () => returns.filter((row) => matchesFilters(row, appliedFilters)),
-    [returns, appliedFilters]
+    [pharmacyNames]
   );
 
   const applyFilters = (filters: Filters) => {
@@ -142,15 +183,36 @@ const StockReturnRecieptContent = () => {
     setCurrentPage(1);
   };
 
-  const updateReturn = (id: string, patch: Partial<IncomingStockReturn>) =>
+  const updateReturn = (id: string, patch: Partial<IncomingStockReturn>) => {
     setReturns((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+    setOpenedReturn((prev) => (prev?.id === id ? { ...prev, ...patch } : prev));
+  };
 
   const openReturn = (row: IncomingStockReturn) =>
     router.push(
       `${LIST_PATH}?view=${row.status === "Completed" ? "details" : "verify"}&id=${row.id}`
     );
 
-  const selected = returns.find((row) => row.id === selectedId);
+  const selected =
+    returns.find((row) => row.id === selectedId) ??
+    (openedReturn?.id === selectedId ? openedReturn : undefined);
+
+  // Only one page is loaded, so a return opened by URL may not be in it: load
+  // that one by id.
+  const needsOpenedReturn =
+    !!view && !!selectedId && !!pharmacyNames && !selected;
+  useEffect(() => {
+    if (!needsOpenedReturn || !selectedId || !pharmacyNames) return;
+    let active = true;
+    getWarehouseReturnById(selectedId)
+      .then((item) => {
+        if (active) setOpenedReturn(toIncomingReturn(item, pharmacyNames));
+      })
+      .catch(console.error);
+    return () => {
+      active = false;
+    };
+  }, [needsOpenedReturn, selectedId, pharmacyNames]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -297,7 +359,7 @@ const StockReturnRecieptContent = () => {
 
       <div className="flex w-full flex-col gap-sm lg:flex-row lg:items-start">
         <Input
-          placeholder="Search by Stock Return No..."
+          placeholder="Search by Stock Return No., Product or Batch..."
           value={pendingFilters.search}
           onChange={(e) => setPendingFilters((prev) => ({ ...prev, search: e.target.value }))}
           onKeyDown={(e) => {
@@ -375,7 +437,7 @@ const StockReturnRecieptContent = () => {
       <div className="flex w-full flex-col gap-md overflow-x-auto rounded-2xl border border-pneutral-200 bg-base-white p-md">
         <DataTable
           columns={columns}
-          data={filteredReturns.slice(rowOffset, rowOffset + PAGE_SIZE)}
+          data={returns}
           emptyState={
             <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
               No stock returns found.
@@ -384,7 +446,7 @@ const StockReturnRecieptContent = () => {
           pagination={{
             page: currentPage,
             pageSize: PAGE_SIZE,
-            totalItems: filteredReturns.length,
+            totalItems: totalCount,
             onPageChange: setCurrentPage,
           }}
         />

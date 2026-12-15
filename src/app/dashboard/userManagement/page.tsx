@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useModulePermissions } from '@/hooks/useModulePermissions';
 import Image from "next/image";
 import Table from "@/app/components/common/table/Table";
@@ -10,10 +10,25 @@ import DataTable from "@/app/components/common/table/Table";
 import UserDetails from "./components/UserDetails";
 import AddUserWizard from "./components/AddUserWizard";
 import { UserData, warehouseLabel } from "@/types/UserData";
-import { getAllUsers } from "@/services/UserManagementService";
+import {
+  getUserFilterOptions,
+  getUserPage,
+  UserFilterOptions,
+  UserPageParams,
+} from "@/services/UserManagementService";
 import { roleDisplayName } from "@/access/accessControl";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
-const page = () => {
+const PAGE_SIZE = 7;
+/** The export reads every matching user, this many per request (the server's cap). */
+const EXPORT_PAGE_SIZE = 100;
+
+const SORT_PARAM: Record<string, UserPageParams["sort"]> = {
+  "Ascending (A-Z)": "asc",
+  "Descending (Z-A)": "desc",
+};
+
+const UserManagementPage = () => {
   // CREATE opens the add-user wizard; EXPORT covers the user list export.
   // Activating/deactivating an account is gated inside the user detail screen.
   const { canCreate, canExport } = useModulePermissions('USER_MANAGEMENT');
@@ -21,11 +36,17 @@ const page = () => {
   const [showAddUser, setShowAddUser] = useState(false);
   /** The user code being edited, e.g. "USR-2026-00003". */
   const [editUserId, setEditUserId] = useState<string | null>(null);
+  // Only the page on screen; totalCount is every match on the server.
   const [users, setUsers] = useState<UserData[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [currentUserRole, setCurrentUserRole] = useState<string>("");
+  const [totalCount, setTotalCount] = useState(0);
+  const [filterOptions, setFilterOptions] = useState<UserFilterOptions>({ roles: [], locations: [] });
+  // Bumped after a user is created or edited, so the list and the filter
+  // choices reload.
+  const [refreshKey, setRefreshKey] = useState(0);
+  // The request the rows on screen answer; loading until it matches the current one.
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 7;
 
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedRole, setSelectedRole] = useState("All Roles");
@@ -33,82 +54,107 @@ const page = () => {
   const [selectedStatus, setSelectedStatus] = useState("All Status");
   const [sortOrder, setSortOrder] = useState("None");
 
-  const normalizeRole = (role?: string) => (role || "").toLowerCase().replace(/[^a-z]/g, "");
-  const isCurrentUserSuperAdmin = normalizeRole(currentUserRole) === "superadmin";
+  // The search goes to the server once typing pauses. When the applied term
+  // changes, the page goes back to 1 in the same render, so only one request
+  // goes out.
+  const debouncedSearch = useDebouncedValue(searchTerm.trim());
+  const [appliedSearch, setAppliedSearch] = useState("");
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch);
+    setCurrentPage(1);
+  }
 
-  // Super Admin users are only visible to another Super Admin viewer
-  const visibleUsers = isCurrentUserSuperAdmin
-    ? users
-    : users.filter((u) => normalizeRole(u.roleName) !== "superadmin");
-
-  const roles = ["All Roles", ...Array.from(new Set(visibleUsers.map(u => u.roleName).filter(Boolean)))];
-  const locations = ["All Locations", ...Array.from(new Set(visibleUsers.flatMap(u => u.pharmacyCities || []).filter(Boolean)))];
+  // Super Admins (and their roles and cities) only come back for a Super Admin
+  // viewer; the server leaves them out for everyone else.
+  const roles = ["All Roles", ...filterOptions.roles];
+  const locations = ["All Locations", ...filterOptions.locations];
   const statuses = ["All Status", "Active", "Inactive"];
   const sortOptions = ["None", "Ascending (A-Z)", "Descending (Z-A)"];
 
-  const filteredUsers = visibleUsers.filter((u) => {
-    const term = searchTerm.trim().toLowerCase();
-    const matchesSearch =
-      !term ||
-      u.fullName?.toLowerCase().includes(term) ||
-      u.userEmail?.toLowerCase().includes(term) ||
-      u.employeeId?.toLowerCase().includes(term);
+  // Everything but the page, shared by the list and the export.
+  const filters = useMemo<Omit<UserPageParams, "page" | "size">>(
+    () => ({
+      search: appliedSearch || undefined,
+      role: selectedRole !== "All Roles" ? selectedRole : undefined,
+      location: selectedLocation !== "All Locations" ? selectedLocation : undefined,
+      status: selectedStatus !== "All Status" ? selectedStatus : undefined,
+      sort: SORT_PARAM[sortOrder],
+    }),
+    [appliedSearch, selectedRole, selectedLocation, selectedStatus, sortOrder]
+  );
 
-    const matchesRole = selectedRole === "All Roles" || u.roleName === selectedRole;
-    const matchesLocation =
-      selectedLocation === "All Locations" ||
-      (u.pharmacyCities && u.pharmacyCities.includes(selectedLocation));
-    
-    // API returns Active/Inactive. Fallback to Inactive if null.
-    const statusVal = u.userStatus || "Inactive";
-    const matchesStatus =
-      selectedStatus === "All Status" || statusVal === selectedStatus;
-
-    return matchesSearch && matchesRole && matchesLocation && matchesStatus;
-  });
-
-  const sortedUsers = [...filteredUsers].sort((a, b) => {
-    if (sortOrder === "Ascending (A-Z)") {
-      return (a.fullName || "").localeCompare(b.fullName || "");
-    } else if (sortOrder === "Descending (Z-A)") {
-      return (b.fullName || "").localeCompare(a.fullName || "");
-    }
-    return 0;
-  });
-
-  /** Re-reads the listing; also used after a user is edited. */
-  const fetchUsers = async () => {
-    setLoading(true);
-
-    const data = await getAllUsers();
-    if (data) {
-      setUsers(data);
-    }
-
-    setLoading(false);
-  };
+  const requestKey = `${JSON.stringify(filters)}|${currentPage}|${refreshKey}`;
+  const loading = settledKey !== requestKey;
 
   useEffect(() => {
-    const fetchCurrentUserRole = async () => {
-      try {
-        const response = await fetch("/api/user-info");
-        if (!response.ok) return;
-        const { role } = await response.json();
-        setCurrentUserRole(role || "");
-      } catch (error) {
-        console.error("Failed to fetch current user role:", error);
-      }
+    let active = true;
+
+    getUserPage({ ...filters, page: currentPage - 1, size: PAGE_SIZE })
+      .then((data) => {
+        if (!active) return;
+        setUsers(data.content ?? []);
+        setTotalCount(data.totalElements ?? 0);
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error("Failed to fetch users:", error);
+        setUsers([]);
+        setTotalCount(0);
+      })
+      .finally(() => {
+        if (active) setSettledKey(requestKey);
+      });
+
+    return () => {
+      active = false;
     };
+  }, [filters, currentPage, refreshKey, requestKey]);
 
-    fetchUsers();
-    fetchCurrentUserRole();
-  }, []);
+  // Role and location choices; reloaded after a create or edit, which can add one.
+  useEffect(() => {
+    let active = true;
 
-  const handleExport = () => {
-    if (sortedUsers.length === 0) return;
+    getUserFilterOptions()
+      .then((options) => {
+        if (active) setFilterOptions(options);
+      })
+      .catch((error) => console.error("Failed to fetch user filter options:", error));
+
+    return () => {
+      active = false;
+    };
+  }, [refreshKey]);
+
+  /** Re-reads the listing; used after a user is created or edited. */
+  const fetchUsers = () => setRefreshKey((key) => key + 1);
+
+  // The export covers every matching user, not just the page on screen, so it
+  // reads them page by page with the same filters and sort.
+  const loadAllMatchingUsers = async () => {
+    const all: UserData[] = [];
+    for (let pageIndex = 0; ; pageIndex++) {
+      const data = await getUserPage({ ...filters, page: pageIndex, size: EXPORT_PAGE_SIZE });
+      all.push(...(data.content ?? []));
+      if (pageIndex + 1 >= (data.totalPages ?? 0)) return all;
+    }
+  };
+
+  const handleExport = async () => {
+    if (totalCount === 0 || exporting) return;
+
+    setExporting(true);
+    let exportUsers: UserData[];
+    try {
+      exportUsers = await loadAllMatchingUsers();
+    } catch (error) {
+      console.error("Failed to export users:", error);
+      return;
+    } finally {
+      setExporting(false);
+    }
 
     const headers = ["Name", "Email", "Employee ID", "Role", "Location/Warehouse", "Status"];
-    const rows = sortedUsers.map(u => {
+    const rows = exportUsers.map(u => {
       // Semicolons between warehouses: the cell is already comma-quoted for CSV,
       // and a warehouse name may itself contain a comma.
       const locationOrWarehouse = u.warehouses && u.warehouses.length > 0
@@ -230,8 +276,9 @@ const page = () => {
             <div className="text-h4 font-semibold text-pneutral-900">Users</div>
             <div className="flex gap-4">
               {canExport && (
-              <button 
+              <button
                 onClick={handleExport}
+                disabled={exporting}
                 className="w-27 h-9 bg-white border border-pneutral-50 rounded-lg shadow-sm hover:shadow-md transition-shadow flex items-center justify-center gap-2 text-label-l3 font-medium text-pneutral-900">
                 <Image
                   src="/UserManagement/ExportIcon.svg"
@@ -239,7 +286,7 @@ const page = () => {
                   width={16}
                   height={16}
                 />
-                <span>Export</span>
+                <span>{exporting ? "Exporting..." : "Export"}</span>
               </button>
               )}
 
@@ -312,14 +359,15 @@ const page = () => {
           </div>
 
           <div className="w-full h-full bg-white border border-pneutral-100 rounded-lg p-4">
-            {sortedUsers.length > 0 ? (
+            {loading || totalCount > 0 ? (
               <DataTable
                 columns={columns}
-                data={sortedUsers.slice((currentPage - 1) * pageSize, currentPage * pageSize)}
+                data={users}
                 page={currentPage}
-                pageSize={pageSize}
-                totalItems={sortedUsers.length}
+                pageSize={PAGE_SIZE}
+                totalItems={totalCount}
                 onPageChange={(page) => setCurrentPage(page)}
+                loading={loading}
               />
             ) : (
               <div className="flex flex-col items-center justify-center h-[300px] text-gray-500">
@@ -334,4 +382,4 @@ const page = () => {
   );
 };
 
-export default page;
+export default UserManagementPage;

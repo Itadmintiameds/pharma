@@ -1,4 +1,9 @@
-import { WarehouseReturn, WarehouseReturnReceivePayload } from '@/types/WarehouseStockReturn';
+import {
+  WarehouseReturn,
+  WarehouseReturnPage,
+  WarehouseReturnPageParams,
+  WarehouseReturnReceivePayload,
+} from '@/types/WarehouseStockReturn';
 import api from '@/utils/api';
 import { handleApiError } from '@/utils/errorHandler';
 
@@ -22,14 +27,33 @@ export const createWarehouseReturn = async (
   }
 };
 
-// Fetch all warehouse returns for the selected pharmacy
-export const getAllWarehouseReturns = async (): Promise<
-  WarehouseReturn[]
-> => {
+// One page of the warehouse returns at the caller's pharmacy (raised) or
+// warehouse (received), newest first, searched and filtered on the server.
+// page is zero-based.
+export const getWarehouseReturnPage = async ({
+  page,
+  size,
+  search,
+  stockReturnType,
+  status,
+  fromDate,
+  toDate,
+  fromPharmacyId,
+}: WarehouseReturnPageParams): Promise<WarehouseReturnPage> => {
   try {
-    const response = await api.get(
-      '/warehouse-return/getAll'
-    );
+    const response = await api.get('/warehouse-return/getAll', {
+      params: {
+        page,
+        size,
+        // Left out when empty, so the server applies no filter.
+        ...(search?.trim() ? { search: search.trim() } : {}),
+        ...(stockReturnType ? { stockReturnType } : {}),
+        ...(status ? { status } : {}),
+        ...(fromDate ? { fromDate } : {}),
+        ...(toDate ? { toDate } : {}),
+        ...(fromPharmacyId ? { fromPharmacyId } : {}),
+      },
+    });
 
     return response.data;
   } catch (error) {

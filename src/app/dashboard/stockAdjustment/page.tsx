@@ -21,8 +21,14 @@ import {
   formatSignedRupees,
   signedTextClass,
 } from "./components/stockAdjustmentDraft";
-import { getAllStockAdjustments } from "@/services/StockAdjustmentService";
-import { StockAdjustmentData } from "@/types/StockAdjustmentData";
+import {
+  getStockAdjustmentKpis,
+  getStockAdjustmentPage,
+} from "@/services/StockAdjustmentService";
+import {
+  StockAdjustmentData,
+  StockAdjustmentKpiResponse,
+} from "@/types/StockAdjustmentData";
 
 const REASON_OPTIONS = [
   { label: "Reason: All", value: "" },
@@ -88,18 +94,20 @@ const toStockAdjustmentRow = (
   };
 };
 
-const buildKpiCards = (rows: StockAdjustmentRow[]) => [
+// Totals for the whole location from /stock-adjustment/kpi, not just the page
+// on screen; null until they load.
+const buildKpiCards = (kpis: StockAdjustmentKpiResponse | null) => [
   {
     key: "count",
     label: "Total Stock Adjustments",
-    value: String(rows.length),
+    value: kpis ? String(kpis.totalStockAdjustments ?? 0) : "—",
     cardBg: "bg-info-50",
     icon: <Scale size={24} strokeWidth={1.5} className="text-info-500" />,
   },
   {
     key: "impact",
     label: "Total Stock Value Impact",
-    value: formatSignedRupees(rows.reduce((sum, row) => sum + row.valueImpact, 0)),
+    value: kpis ? formatSignedRupees(kpis.totalStockValue ?? 0) : "—",
     cardBg: "bg-primary-100",
     icon: (
       <span className="flex size-5 items-center justify-center rounded-full border-[1.5px] border-primary-800">
@@ -207,22 +215,6 @@ const buildStockAdjustmentColumns = (
   },
 ];
 
-const applyStockAdjustmentFilters = (
-  rows: StockAdjustmentRow[],
-  { search, reason }: StockAdjustmentFilters
-) => {
-  const query = search.trim().toLowerCase();
-
-  return rows.filter(
-    (row) =>
-      (!query ||
-        [row.adjustmentNo, row.productName, row.batchNo].some((value) =>
-          value.toLowerCase().includes(query)
-        )) &&
-      (!reason || row.reason === reason)
-  );
-};
-
 /** Centered icon + message block that replaces the table — Figma "SA Empty State". */
 const StockAdjustmentEmptyState = ({
   icon,
@@ -255,7 +247,10 @@ const StockAdjustment = () => {
   const [appliedFilters, setAppliedFilters] =
     useState<StockAdjustmentFilters>(EMPTY_FILTERS);
 
+  // Only the page on screen; totalCount is every match on the server.
   const [stockAdjustments, setStockAdjustments] = useState<StockAdjustmentRow[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [kpis, setKpis] = useState<StockAdjustmentKpiResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -272,8 +267,9 @@ const StockAdjustment = () => {
   // View loads the adjustment by id from the backend
   const [viewingId, setViewingId] = useState<number | null>(null);
 
-  // Keyed on the view so returning to the list refetches: an adjustment made in
-  // the create flow has to show up in the table and totals behind it.
+  // The page on screen, searched and filtered on the server. Keyed on the view
+  // too, so returning to the list refetches: an adjustment made in the create
+  // flow has to show up in the table behind it.
   useEffect(() => {
     if (view !== "list") return;
 
@@ -281,10 +277,16 @@ const StockAdjustment = () => {
     // rows stay up until the new ones arrive.
     let active = true;
 
-    getAllStockAdjustments()
+    getStockAdjustmentPage({
+      page: currentPage - 1,
+      size: PAGE_SIZE,
+      search: appliedFilters.search,
+      reason: appliedFilters.reason,
+    })
       .then((data) => {
         if (!active) return;
-        setStockAdjustments(data.map(toStockAdjustmentRow));
+        setStockAdjustments((data.content ?? []).map(toStockAdjustmentRow));
+        setTotalCount(data.totalElements ?? 0);
         setLoadError("");
       })
       .catch((err) => {
@@ -292,9 +294,30 @@ const StockAdjustment = () => {
         console.error("Failed to fetch stock adjustments:", err);
         setLoadError(err?.message || "Failed to fetch stock adjustments.");
         setStockAdjustments([]);
+        setTotalCount(0);
       })
       .finally(() => {
         if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [view, currentPage, appliedFilters]);
+
+  // The KPI cards cover every adjustment at the location, whatever the filters,
+  // so they only reload when coming back to the list.
+  useEffect(() => {
+    if (view !== "list") return;
+
+    let active = true;
+
+    getStockAdjustmentKpis()
+      .then((data) => {
+        if (active) setKpis(data);
+      })
+      .catch((err) => {
+        console.error("Failed to fetch stock adjustment KPIs:", err);
       });
 
     return () => {
@@ -387,10 +410,6 @@ const StockAdjustment = () => {
   const filtersApplied = Boolean(
     appliedFilters.search.trim() || appliedFilters.reason
   );
-  const filteredAdjustments = applyStockAdjustmentFilters(
-    stockAdjustments,
-    appliedFilters
-  );
 
   return (
     <div className="flex flex-col gap-md">
@@ -413,7 +432,7 @@ const StockAdjustment = () => {
 
       {/* SA KPI Row */}
       <div className="flex flex-col gap-md sm:flex-row sm:items-start">
-        {buildKpiCards(stockAdjustments).map((card) => (
+        {buildKpiCards(kpis).map((card) => (
           <div
             key={card.key}
             className={`flex h-38 min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-xl p-5 ${card.cardBg}`}
@@ -484,7 +503,7 @@ const StockAdjustment = () => {
           <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
             {isLoading ? "Loading stock adjustments..." : loadError}
           </div>
-        ) : filteredAdjustments.length === 0 ? (
+        ) : totalCount === 0 ? (
           filtersApplied ? (
             /* SA No-Match State — Figma node 4191:43163 */
             <StockAdjustmentEmptyState
@@ -509,10 +528,7 @@ const StockAdjustment = () => {
                   (currentPage - 1) * PAGE_SIZE,
                   (row) => openView(row.id)
                 )}
-                data={filteredAdjustments.slice(
-                  (currentPage - 1) * PAGE_SIZE,
-                  currentPage * PAGE_SIZE
-                )}
+                data={stockAdjustments}
               />
             </div>
 
@@ -520,14 +536,14 @@ const StockAdjustment = () => {
             <div className="flex w-full flex-col gap-sm sm:flex-row sm:items-center">
               <p className="min-w-0 flex-1 text-p3 font-regular text-pneutral-500">
                 Showing {(currentPage - 1) * PAGE_SIZE + 1} to{" "}
-                {Math.min(currentPage * PAGE_SIZE, filteredAdjustments.length)} of{" "}
-                {filteredAdjustments.length} records
+                {Math.min(currentPage * PAGE_SIZE, totalCount)} of{" "}
+                {totalCount} records
               </p>
               <div className="[&_button]:rounded-lg [&_button]:text-label-l3 [&_button[aria-label]]:bg-secondary-300">
                 <PaginationControl
                   page={currentPage}
                   pageSize={PAGE_SIZE}
-                  totalItems={filteredAdjustments.length}
+                  totalItems={totalCount}
                   onPageChange={setCurrentPage}
                 />
               </div>

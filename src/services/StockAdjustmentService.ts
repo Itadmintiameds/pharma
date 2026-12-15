@@ -1,4 +1,9 @@
-import { StockAdjustmentData, StockAdjustmentKpiResponse } from '@/types/StockAdjustmentData';
+import {
+  StockAdjustmentData,
+  StockAdjustmentKpiResponse,
+  StockAdjustmentPage,
+  StockAdjustmentPageParams,
+} from '@/types/StockAdjustmentData';
 import api from '@/utils/api';
 import { handleApiError } from '@/utils/errorHandler';
 
@@ -16,10 +21,24 @@ export const createStockAdjustment = async (
   }
 };
 
-// Fetch all stock adjustments for the current warehouse or pharmacy
-export const getAllStockAdjustments = async (): Promise<StockAdjustmentData[]> => {
+// One page of the stock adjustments at the current warehouse or pharmacy,
+// newest first, searched and filtered on the server. page is zero-based.
+export const getStockAdjustmentPage = async ({
+  page,
+  size,
+  search,
+  reason,
+}: StockAdjustmentPageParams): Promise<StockAdjustmentPage> => {
   try {
-    const response = await api.get('/stock-adjustment/allStockAdjustment');
+    const response = await api.get('/stock-adjustment/allStockAdjustment', {
+      params: {
+        page,
+        size,
+        // Left out when empty, so the server applies no filter.
+        ...(search?.trim() ? { search: search.trim() } : {}),
+        ...(reason ? { reason } : {}),
+      },
+    });
     return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch stock adjustments.');

@@ -198,9 +198,10 @@ const buildColumns = (
   },
 ];
 
-import { 
-  getAllWarehouseReturns, 
-  createWarehouseReturn, 
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import {
+  getWarehouseReturnPage,
+  createWarehouseReturn,
   submitWarehouseReturn, 
   getWarehouseReturnById 
 } from "@/services/WarehouseStockReturnService";
@@ -291,22 +292,51 @@ const WarehouseStockReturnContent = () => {
   const editId = searchParams.get("id");
   const { canCreate } = useModulePermissions("WAREHOUSE_STOCK_RETURN");
 
-  const [search, setSearchValue] = useState("");
+  const [search, setSearch] = useState("");
   const [returnType, setReturnTypeValue] = useState<string | number>("");
   const [status, setStatusValue] = useState<string | number>("");
   const [dateFrom, setDateFromValue] = useState("");
   const [dateTo, setDateToValue] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+  // Only the page on screen; totalCount is every match on the server.
   const [returnsData, setReturnsData] = useState<StockReturnRow[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+
+  // The search goes to the server once typing pauses. When the applied term
+  // changes, the page goes back to 1 in the same render, so only one request
+  // goes out.
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const [appliedSearch, setAppliedSearch] = useState("");
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch);
+    setCurrentPage(1);
+  }
 
   // The page stays mounted across ?view= changes, so refetch every time we land
   // back on the list — that is how a saved draft or a confirmed return shows up.
+  // Search, type, status and dates are applied on the server.
   useEffect(() => {
     if (view) return;
+    let active = true;
     const fetchReturns = async () => {
       try {
-        const data = await getAllWarehouseReturns();
-        const mapped: StockReturnRow[] = data.map((item: any) => {
+        const data = await getWarehouseReturnPage({
+          page: currentPage - 1,
+          size: PAGE_SIZE,
+          search: appliedSearch,
+          stockReturnType: returnType !== "" ? String(returnType) : undefined,
+          // The list labels it "Completed"; the server's value is "Complete".
+          status:
+            status === ""
+              ? undefined
+              : status === "Completed"
+                ? "Complete"
+                : String(status),
+          fromDate: dateFrom || undefined,
+          toDate: dateTo || undefined,
+        });
+        if (!active) return;
+        const mapped: StockReturnRow[] = (data.content ?? []).map((item: any) => {
           const date = item.stockReturnDate ? new Date(item.stockReturnDate) : new Date();
           const day = String(date.getDate()).padStart(2, "0");
           const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -354,12 +384,17 @@ const WarehouseStockReturnContent = () => {
           };
         });
         setReturnsData(mapped);
+        setTotalCount(data.totalElements ?? 0);
       } catch (err) {
+        if (!active) return;
         console.error("Failed to fetch warehouse returns", err);
       }
     };
     fetchReturns();
-  }, [view]);
+    return () => {
+      active = false;
+    };
+  }, [view, currentPage, appliedSearch, returnType, status, dateFrom, dateTo]);
 
   // The return being built. Null until a return type is picked; kept while
   // moving between Create and Review so going back loses nothing.
@@ -461,13 +496,10 @@ const WarehouseStockReturnContent = () => {
       set(value);
       setCurrentPage(1);
     };
-  const setSearch = resettingPage(setSearchValue);
   const setReturnType = resettingPage(setReturnTypeValue);
   const setStatus = resettingPage(setStatusValue);
   const setDateFrom = resettingPage(setDateFromValue);
   const setDateTo = resettingPage(setDateToValue);
-
-  const returns = returnsData;
 
   const typeOptions = useMemo(
     () => RETURN_TYPES.map((type) => ({ label: type, value: type })),
@@ -478,19 +510,6 @@ const WarehouseStockReturnContent = () => {
     () => RETURN_STATUSES.map((value) => ({ label: value, value })),
     []
   );
-
-  const filteredReturns = useMemo(() => {
-    const query = search.trim().toLowerCase();
-
-    return returns.filter((row) => {
-      if (query && !row.returnNo.toLowerCase().includes(query)) return false;
-      if (returnType !== "" && row.returnType !== returnType) return false;
-      if (status !== "" && row.status !== status) return false;
-      if (dateFrom && row.returnDateIso < dateFrom) return false;
-      if (dateTo && row.returnDateIso > dateTo) return false;
-      return true;
-    });
-  }, [returns, search, returnType, status, dateFrom, dateTo]);
 
   const rowOffset = (currentPage - 1) * PAGE_SIZE;
 
@@ -697,7 +716,7 @@ const WarehouseStockReturnContent = () => {
 
       <div className="flex w-full flex-col gap-sm sm:flex-row sm:items-start">
         <Input
-          placeholder="Search by Stock Return No..."
+          placeholder="Search by Stock Return No., Product or Batch..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           leftIcon={<Search size={20} className="text-pneutral-500" />}
@@ -748,7 +767,7 @@ const WarehouseStockReturnContent = () => {
       <div className="flex w-full flex-col gap-md overflow-x-auto rounded-2xl border border-pneutral-200 bg-base-white p-md">
         <DataTable
           columns={buildColumns(rowOffset, handleView)}
-          data={filteredReturns.slice(rowOffset, rowOffset + PAGE_SIZE)}
+          data={returnsData}
           emptyState={
             <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
               No stock returns found.
@@ -757,7 +776,7 @@ const WarehouseStockReturnContent = () => {
           pagination={{
             page: currentPage,
             pageSize: PAGE_SIZE,
-            totalItems: filteredReturns.length,
+            totalItems: totalCount,
             onPageChange: setCurrentPage,
           }}
         />
