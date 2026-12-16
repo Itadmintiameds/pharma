@@ -1,6 +1,6 @@
 'use client'
 
-import { ReactNode, useCallback, useEffect, useState } from 'react'
+import { ReactNode, useEffect, useMemo, useState } from 'react'
 import {
   Download,
   ClipboardList,
@@ -13,13 +13,15 @@ import {
 import Input from '@/app/components/common/Input'
 import Dropdown, { DropdownOption } from '@/app/components/common/Dropdown'
 import PaginationFooter from '@/app/components/common/table/Pagination'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
-  getSourceDistributions,
+  getSourceDistributionPage,
   getSourceTransferKpi,
   getWarehouseDistribution,
 } from '@/services/WarehouseDistributionService'
 import type {
   DistributionStatus,
+  DistributionPageParams,
   WarehouseDistributionData,
   WarehouseDistributionSummary,
   WarehouseDistributionTransferKpi,
@@ -175,48 +177,54 @@ const emptyTransferFilters: TransferFilters = {
   customTo: '',
 }
 
-// `dateRange`/date fields carry ISO yyyy-mm-dd, so plain string comparison
-// stays chronologically correct without parsing.
+// yyyy-mm-dd for `days` days before today, as the server's fromDate expects.
 const daysAgoIso = (days: number): string => {
   const date = new Date()
   date.setDate(date.getDate() - days)
   return date.toISOString().slice(0, 10)
 }
 
-const matchesTransferFilters = (row: TransferRow, filters: TransferFilters): boolean => {
-  if (filters.search) {
-    const query = filters.search.toLowerCase()
-    const haystack = `${row.ptNo} ${row.from} ${row.toStore}`.toLowerCase()
-    if (!haystack.includes(query)) return false
+const SINCE_DAYS: Record<string, number> = {
+  last_7_days: 7,
+  last_30_days: 30,
+  last_90_days: 90,
+}
+
+// Screen status -> the DistributionStatus the server filters on.
+// "awaiting_acceptance" has no backing status yet, so it is absent here.
+const STATUS_TO_API: Partial<Record<string, DistributionStatus>> = {
+  ready_to_dispatch: 'DISTRIBUTION_CREATED',
+  pending_receipt: 'PRODUCTS_DISPATCHED',
+  completed: 'STOCK_RECEIVED',
+}
+
+type TransferQuery = Omit<DistributionPageParams, 'page' | 'size'>
+
+// The filters as server query params, or null when they can match nothing
+// (a status with no backing DistributionStatus), so no request is sent.
+const toTransferQuery = (
+  status: string,
+  dateRange: string,
+  customFrom: string,
+  customTo: string,
+  search: string
+): TransferQuery | null => {
+  const query: TransferQuery = { search }
+
+  if (status !== 'all') {
+    const apiStatus = STATUS_TO_API[status]
+    if (!apiStatus) return null
+    query.status = apiStatus
   }
 
-  if (filters.status !== 'all' && row.status !== filters.status) {
-    return false
+  if (dateRange === 'custom_range') {
+    query.fromDate = customFrom || undefined
+    query.toDate = customTo || undefined
+  } else if (SINCE_DAYS[dateRange]) {
+    query.fromDate = daysAgoIso(SINCE_DAYS[dateRange])
   }
 
-  const allocationDate = row.allocationDate?.slice(0, 10)
-  if (filters.dateRange === 'custom_range') {
-    if (filters.customFrom && (!allocationDate || allocationDate < filters.customFrom)) {
-      return false
-    }
-    if (filters.customTo && (!allocationDate || allocationDate > filters.customTo)) {
-      return false
-    }
-  } else if (filters.dateRange !== 'all_time') {
-    const sinceDays =
-      filters.dateRange === 'last_7_days'
-        ? 7
-        : filters.dateRange === 'last_30_days'
-          ? 30
-          : filters.dateRange === 'last_90_days'
-            ? 90
-            : null
-    if (sinceDays !== null && (!allocationDate || allocationDate < daysAgoIso(sinceDays))) {
-      return false
-    }
-  }
-
-  return true
+  return query
 }
 
 const FiltersRow = ({
@@ -318,16 +326,17 @@ const ACTION_LABEL: Record<TransferStatus, string> = {
   rejected: 'Reason',
 }
 
+// `position` is the row's zero-based position across all pages, for the Sl No.
 const toTransferRow = (
   summary: WarehouseDistributionSummary,
-  index: number
+  position: number
 ): TransferRow => {
   const status = STATUS_FROM_API[summary.currentStatus] ?? 'ready_to_dispatch'
 
   return {
-    key: String(summary.warehouseDistributionId ?? `row-${index}`),
+    key: String(summary.warehouseDistributionId ?? `row-${position}`),
     distributionId: summary.warehouseDistributionId,
-    displayNo: String(index + 1),
+    displayNo: String(position + 1),
     ptNo: summary.allocationNo,
     from: summary.fromStore || summary.fromId,
     toStore: summary.toStore || summary.toId,
@@ -458,30 +467,26 @@ const buildTransferColumns = (
 
 const PAGE_SIZE = 7
 
+// `rows` is the current page only; the server pages and filters.
 const TransfersTable = ({
   rows,
   loading,
   error,
+  currentPage,
+  totalItems,
+  onPageChange,
   onSelectRow,
 }: {
   rows: TransferRow[]
   loading: boolean
   error: string | null
+  currentPage: number
+  totalItems: number
+  onPageChange: (page: number) => void
   onSelectRow: (row: TransferRow) => void
 }) => {
-  const [currentPage, setCurrentPage] = useState(1)
   const transferColumns = buildTransferColumns(onSelectRow)
-  // The API returns every transfer at once, so pages are sliced client-side.
-  const pageRows = rows.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
-  )
-
-  // A filter change can leave `currentPage` past the end of the new, smaller
-  // result set — snap back to page 1 whenever the filtered rows change.
-  useEffect(() => {
-    setCurrentPage(1)
-  }, [rows])
+  const pageRows = rows
 
   return (
     <div className="flex w-full flex-col items-start gap-3">
@@ -552,8 +557,8 @@ const TransfersTable = ({
         <PaginationFooter
           page={currentPage}
           pageSize={PAGE_SIZE}
-          totalItems={rows.length}
-          onPageChange={setCurrentPage}
+          totalItems={totalItems}
+          onPageChange={onPageChange}
         />
       </div>
     </div>
@@ -562,56 +567,108 @@ const TransfersTable = ({
 
 type PageView = 'list' | 'details' | 'dispatch' | 'pending_receipt'
 
-const page = () => {
+const InterStoreTransferPage = () => {
   const [view, setView] = useState<PageView>('list')
   const [activeTransfer, setActiveTransfer] = useState<TransferRow | null>(
     null
   )
   const [rows, setRows] = useState<TransferRow[]>([])
+  const [totalCount, setTotalCount] = useState(0)
+  const [currentPage, setCurrentPage] = useState(1)
   const [filters, setFilters] = useState<TransferFilters>(emptyTransferFilters)
   const [kpi, setKpi] = useState<WarehouseDistributionTransferKpi | null>(null)
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activeDistribution, setActiveDistribution] =
     useState<WarehouseDistributionData | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
+  // Bumped to reload the list and the stat cards (e.g. after a dispatch).
+  const [refreshKey, setRefreshKey] = useState(0)
 
-  // The list and the stat cards are fetched together, but a failing KPI call only
-  // blanks the cards — the table still renders.
-  const fetchTransfers = useCallback(async () => {
-    setLoading(true)
-    setError(null)
+  // Search goes to the server once typing pauses; a new search starts at page 1.
+  const debouncedSearch = useDebouncedValue(filters.search.trim())
+  const [appliedSearch, setAppliedSearch] = useState('')
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch)
+    setCurrentPage(1)
+  }
 
-    const [list, kpiResult] = await Promise.allSettled([
-      getSourceDistributions(),
-      getSourceTransferKpi(),
-    ])
+  const query = useMemo(
+    () =>
+      toTransferQuery(
+        filters.status,
+        filters.dateRange,
+        filters.customFrom,
+        filters.customTo,
+        appliedSearch
+      ),
+    [filters.status, filters.dateRange, filters.customFrom, filters.customTo, appliedSearch]
+  )
 
-    if (list.status === 'fulfilled') {
-      setRows(list.value.map(toTransferRow))
-    } else {
-      console.error('Failed to fetch inter-store transfers:', list.reason)
-      setError(
-        list.reason instanceof Error
-          ? list.reason.message
-          : 'Failed to load inter-store transfers.'
-      )
-      setRows([])
-    }
-
-    if (kpiResult.status === 'fulfilled') {
-      setKpi(kpiResult.value)
-    } else {
-      console.error('Failed to fetch inter-store transfer KPIs:', kpiResult.reason)
-      setKpi(null)
-    }
-
-    setLoading(false)
-  }, [])
+  // The table shows "Loading…" until the response for the current request lands.
+  const requestKey = JSON.stringify({ query, currentPage, refreshKey })
+  const [settledKey, setSettledKey] = useState<string | null>(null)
+  const loading = settledKey !== requestKey
 
   useEffect(() => {
-    fetchTransfers()
-  }, [fetchTransfers])
+    let active = true
+    const offset = (currentPage - 1) * PAGE_SIZE
+
+    const request = query
+      ? getSourceDistributionPage({ ...query, page: currentPage - 1, size: PAGE_SIZE })
+      : Promise.resolve(null)
+
+    request
+      .then((result) => {
+        if (!active) return
+        const content = result?.content ?? []
+        const total = result?.totalElements ?? 0
+        // A refresh can shrink the result past the current page; go to the last one.
+        if (content.length === 0 && total > 0 && currentPage > 1) {
+          setCurrentPage(Math.max(1, result?.totalPages ?? 1))
+          return
+        }
+        setRows(content.map((summary, i) => toTransferRow(summary, offset + i)))
+        setTotalCount(total)
+        setError(null)
+      })
+      .catch((err) => {
+        if (!active) return
+        console.error('Failed to fetch inter-store transfers:', err)
+        setError(err instanceof Error ? err.message : 'Failed to load inter-store transfers.')
+        setRows([])
+        setTotalCount(0)
+      })
+      .finally(() => {
+        if (active) setSettledKey(requestKey)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [query, currentPage, refreshKey, requestKey])
+
+  // The stat cards cover the whole store, not the filtered list. A failing KPI call
+  // only blanks the cards — the table still renders.
+  useEffect(() => {
+    let active = true
+    getSourceTransferKpi()
+      .then((result) => {
+        if (active) setKpi(result)
+      })
+      .catch((err) => {
+        console.error('Failed to fetch inter-store transfer KPIs:', err)
+        if (active) setKpi(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [refreshKey])
+
+  // Status / date changes start again at page 1; search does so once debounced.
+  const updateFilters = (patch: Partial<TransferFilters>) => {
+    setFilters((prev) => ({ ...prev, ...patch }))
+    if (!('search' in patch)) setCurrentPage(1)
+  }
 
   // Fetch the full distribution, then show the given screen. A transfer still awaiting
   // dispatch opens on the review screen; anything already dispatched opens on its summary.
@@ -640,7 +697,7 @@ const page = () => {
     setView('list')
     setActiveTransfer(null)
     setActiveDistribution(null)
-    fetchTransfers()
+    setRefreshKey((key) => key + 1)
   }
 
   if (view === 'pending_receipt' && activeTransfer) {
@@ -693,24 +750,22 @@ const page = () => {
     )
   }
 
-  const filteredRows = rows.filter((row) => matchesTransferFilters(row, filters))
-
   return (
     <div className="flex w-full flex-col items-start gap-4">
       <HeaderRow />
       <StatCardsRow kpi={kpi} />
-      <FiltersRow
-        filters={filters}
-        onChange={(patch) => setFilters((prev) => ({ ...prev, ...patch }))}
-      />
+      <FiltersRow filters={filters} onChange={updateFilters} />
       <TransfersTable
-        rows={filteredRows}
+        rows={rows}
         loading={loading}
         error={error}
+        currentPage={currentPage}
+        totalItems={totalCount}
+        onPageChange={setCurrentPage}
         onSelectRow={openTransfer}
       />
     </div>
   )
 }
 
-export default page
+export default InterStoreTransferPage

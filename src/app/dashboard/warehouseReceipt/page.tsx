@@ -1,13 +1,13 @@
 'use client'
 
-import { ReactNode, useCallback, useEffect, useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ClipboardList, CheckCircle2, Package } from 'lucide-react'
 import PaginationFooter from '@/app/components/common/table/Pagination'
 import StockReceiptView from './components/StockReceipt'
 import ReceiptCompleteView from './components/ReceiptComplete'
 import {
-  getDestinationDistributions,
+  getDestinationDistributionPage,
   getDestinationReceiptKpi,
   getWarehouseDistribution,
 } from '@/services/WarehouseDistributionService'
@@ -63,11 +63,12 @@ interface StockReceipt {
 //   DISTRIBUTION_CREATED  -> Awaiting Dispatch (not yet sent — nothing to receive)
 //   PRODUCTS_DISPATCHED   -> Pending Receipt   (in flight — ready to action)
 //   STOCK_RECEIVED        -> Completed
+// `position` is the row's zero-based position across all pages, for the Sl No.
 const mapSummaryToReceipt = (
   summary: WarehouseDistributionSummary,
-  index: number
+  position: number
 ): StockReceipt => ({
-  id: index + 1,
+  id: position + 1,
   warehouseDistributionId: summary.warehouseDistributionId,
   transferNo: summary.allocationNo,
   from: summary.fromStore ?? '—',
@@ -209,7 +210,7 @@ const PAGE_SIZE = 7
 
 type View = 'list' | 'receipt' | 'complete'
 
-const page = () => {
+const WarehouseReceiptPage = () => {
   const router = useRouter()
   // CREATE gates receiving stock; the receipt screens gate their own PRINT/EXPORT.
   const { canCreate } = useModulePermissions('WAREHOUSE_RECEIPT')
@@ -217,38 +218,73 @@ const page = () => {
   const [currentPage, setCurrentPage] = useState(1)
   const [view, setView] = useState<View>('list')
 
+  // The current page only; the server pages the list.
   const [receipts, setReceipts] = useState<StockReceipt[]>([])
+  const [totalCount, setTotalCount] = useState(0)
   const [kpi, setKpi] = useState<WarehouseDistributionReceiptKpi | null>(null)
-  const [loading, setLoading] = useState(true)
+  // Bumped to reload the list and the stat cards (e.g. after receiving stock).
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const [activeReceipt, setActiveReceipt] = useState<StockReceipt | null>(null)
   const [activeDistribution, setActiveDistribution] =
     useState<WarehouseDistributionData | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
 
-  const loadList = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [data, kpiData] = await Promise.all([
-        getDestinationDistributions(),
-        getDestinationReceiptKpi(),
-      ])
-      setReceipts(data.map(mapSummaryToReceipt))
-      setKpi(kpiData)
-    } catch (error) {
-      showToast.error(
-        error instanceof Error
-          ? error.message
-          : 'Failed to fetch incoming stock distributions.'
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  // "Loading…" shows until the response for the current request lands.
+  const requestKey = `${currentPage}:${refreshKey}`
+  const [settledKey, setSettledKey] = useState<string | null>(null)
+  const loading = settledKey !== requestKey
 
   useEffect(() => {
-    loadList()
-  }, [loadList])
+    let active = true
+    const offset = (currentPage - 1) * PAGE_SIZE
+
+    getDestinationDistributionPage({ page: currentPage - 1, size: PAGE_SIZE })
+      .then((result) => {
+        if (!active) return
+        // A refresh can shrink the list past the current page; go to the last one.
+        if (result.content.length === 0 && result.totalElements > 0 && currentPage > 1) {
+          setCurrentPage(Math.max(1, result.totalPages))
+          return
+        }
+        setReceipts(result.content.map((summary, i) => mapSummaryToReceipt(summary, offset + i)))
+        setTotalCount(result.totalElements)
+      })
+      .catch((error) => {
+        if (!active) return
+        showToast.error(
+          error instanceof Error
+            ? error.message
+            : 'Failed to fetch incoming stock distributions.'
+        )
+        setReceipts([])
+        setTotalCount(0)
+      })
+      .finally(() => {
+        if (active) setSettledKey(requestKey)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [currentPage, refreshKey, requestKey])
+
+  // The stat cards cover the whole store, independent of the page shown. A failing
+  // KPI call leaves the cards at zero; the table still renders.
+  useEffect(() => {
+    let active = true
+    getDestinationReceiptKpi()
+      .then((result) => {
+        if (active) setKpi(result)
+      })
+      .catch((error) => {
+        console.error('Failed to fetch stock receipt KPIs:', error)
+        if (active) setKpi(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [refreshKey])
 
   // Fetch the full distribution, then show the given view (receive form or completed).
   const openDetail = async (row: StockReceipt, nextView: 'receipt' | 'complete') => {
@@ -274,7 +310,7 @@ const page = () => {
     setView('list')
     setActiveReceipt(null)
     setActiveDistribution(null)
-    loadList()
+    setRefreshKey((key) => key + 1)
   }
 
   if (view === 'complete') {
@@ -379,9 +415,7 @@ const page = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {receipts
-                    .slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
-                    .map((row) => (
+                  {receipts.map((row) => (
                       <tr key={row.id}>
                         {receiptColumns.map((col) => (
                           <td
@@ -402,7 +436,7 @@ const page = () => {
             <PaginationFooter
               page={currentPage}
               pageSize={PAGE_SIZE}
-              totalItems={receipts.length}
+              totalItems={totalCount}
               onPageChange={setCurrentPage}
             />
           </div>
@@ -412,4 +446,4 @@ const page = () => {
   )
 }
 
-export default page
+export default WarehouseReceiptPage

@@ -6,10 +6,11 @@ import {
   ReceiveWarehouseDistributionRequest,
   WarehouseDistributionData,
   WarehouseDistributionSummaryData,
-  WarehouseDistributionSummary,
   WarehouseDistributionReceiptKpi,
   WarehouseDistributionTransferKpi,
   WarehouseDistributionKpi,
+  WarehouseDistributionSummaryPage,
+  DistributionPageParams,
 } from '@/types/WarehouseDistributionData';
 
 // Create a distribution / stock-transfer allocation.
@@ -64,14 +65,35 @@ export const getRequestedByKpi = async (): Promise<WarehouseDistributionKpi> => 
   }
 };
 
-// Stock-receipt list: distributions where the current store is the destination.
+// Query params for the paged distribution lists, empty values left out so the
+// server applies no filter.
+const distributionPageParams = ({
+  page,
+  size,
+  search,
+  status,
+  fromDate,
+  toDate,
+}: DistributionPageParams) => ({
+  page,
+  size,
+  ...(search?.trim() ? { search: search.trim() } : {}),
+  ...(status ? { status } : {}),
+  ...(fromDate ? { fromDate } : {}),
+  ...(toDate ? { toDate } : {}),
+});
+
+// Stock-receipt list: one page of distributions where the current store is the
+// destination, filtered on the server.
 // GET /warehouse/distribution/warehouse/destination -> WarehouseDistributionController#getByDestination
-export const getDestinationDistributions = async (): Promise<
-  WarehouseDistributionSummary[]
-> => {
+export const getDestinationDistributionPage = async (
+  params: DistributionPageParams
+): Promise<WarehouseDistributionSummaryPage> => {
   try {
-    const response = await api.get('/warehouse/distribution/warehouse/destination');
-    return response.data ?? [];
+    const response = await api.get('/warehouse/distribution/warehouse/destination', {
+      params: distributionPageParams(params),
+    });
+    return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch incoming stock distributions.');
   }
@@ -122,14 +144,17 @@ export const receiveAllocation = async (
   }
 };
 
-// Inter-store transfer list: distributions where the current store is the source.
+// Inter-store transfer list: one page of distributions where the current store is
+// the source, filtered on the server.
 // GET /warehouse/distribution/warehouse/source -> WarehouseDistributionController#getBySource
-export const getSourceDistributions = async (): Promise<
-  WarehouseDistributionSummary[]
-> => {
+export const getSourceDistributionPage = async (
+  params: DistributionPageParams
+): Promise<WarehouseDistributionSummaryPage> => {
   try {
-    const response = await api.get('/warehouse/distribution/warehouse/source');
-    return response.data ?? [];
+    const response = await api.get('/warehouse/distribution/warehouse/source', {
+      params: distributionPageParams(params),
+    });
+    return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch outgoing stock transfers.');
   }

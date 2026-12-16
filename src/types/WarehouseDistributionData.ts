@@ -129,6 +129,28 @@ export interface WarehouseDistributionSummaryData {
 // two can't drift apart again.
 export type WarehouseDistributionSummary = WarehouseDistributionSummaryData;
 
+// One page of GET /warehouse/distribution/warehouse/source or /destination
+// (PageResponse.java). page is zero-based.
+export interface WarehouseDistributionSummaryPage {
+  content: WarehouseDistributionSummary[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+// Query params for GET /warehouse/distribution/warehouse/source and /destination.
+// status is the current DistributionStatus; fromDate / toDate are yyyy-mm-dd, both
+// days included. Empty values are left out (no filter).
+export interface DistributionPageParams {
+  page: number;
+  size: number;
+  search?: string;
+  status?: DistributionStatus;
+  fromDate?: string;
+  toDate?: string;
+}
+
 // Stat-card figures for the Stock Receipt dashboard, computed server-side against
 // the current store as destination ("today" measured on the backend clock).
 // GET /warehouse/distribution/warehouse/destination/kpi.
