@@ -129,7 +129,7 @@ export interface WarehouseDistributionSummaryData {
 // two can't drift apart again.
 export type WarehouseDistributionSummary = WarehouseDistributionSummaryData;
 
-// One page of GET /warehouse/distribution/warehouse/source or /destination
+// One page of GET /warehouse/distribution/warehouse/list, /source or /destination
 // (PageResponse.java). page is zero-based.
 export interface WarehouseDistributionSummaryPage {
   content: WarehouseDistributionSummary[];
@@ -149,6 +149,29 @@ export interface DistributionPageParams {
   status?: DistributionStatus;
   fromDate?: string;
   toDate?: string;
+}
+
+// Query params for GET /warehouse/distribution/warehouse/list (Transfer Explorer):
+// the same filters as the source / destination lists plus exact store ids, as
+// /warehouse/list/filter-options lists them. Empty values are left out.
+export interface WarehouseDistributionListParams extends DistributionPageParams {
+  sourceId?: string;
+  destinationId?: string;
+}
+
+// One store in a Transfer Explorer store dropdown. name is null when the
+// warehouse / pharmacy no longer exists.
+export interface DistributionStoreOption {
+  type: LocationType;
+  id: string;
+  name: string | null;
+}
+
+// GET /warehouse/distribution/warehouse/list/filter-options: every store at either
+// end of the current warehouse's transfer list.
+export interface WarehouseDistributionFilterOptions {
+  sourceStores: DistributionStoreOption[];
+  destinationStores: DistributionStoreOption[];
 }
 
 // Stat-card figures for the Stock Receipt dashboard, computed server-side against

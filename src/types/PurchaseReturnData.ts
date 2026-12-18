@@ -46,6 +46,29 @@ export interface PurchaseReturnData {
 /** "CANCELLED" exists on the backend but is not raised from this screen yet. */
 export type PurchaseReturnStatus = "DRAFT" | "CONFIRMED" | "CANCELLED";
 
+// One page of GET /purchase-return/page (PageResponse.java). page is zero-based.
+// Rows have the same shape as /allPurchaseReturn; deleted drafts are already left out.
+export interface PurchaseReturnPage {
+  content: PurchaseReturnData[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+// Query params for GET /purchase-return/page. fromDate / toDate are yyyy-mm-dd,
+// both days included. Empty values are left out (no filter).
+export interface PurchaseReturnPageParams {
+  page: number;
+  size: number;
+  search?: string;
+  supplierId?: number;
+  state?: string;
+  status?: PurchaseReturnStatus;
+  fromDate?: string;
+  toDate?: string;
+}
+
 /** The body POSTed to /purchase-return/create. Amounts are computed in the
  *  browser from the purchase lines — see utils/purchaseReturnAmounts. */
 export interface PurchaseReturnCreatePayload {

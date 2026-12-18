@@ -11,7 +11,8 @@ import Dropdown from "@/app/components/common/Dropdown";
 import DataTable from "@/app/components/common/table/DataTable";
 import { useModulePermissions } from "@/hooks/useModulePermissions";
 import { getAllSupplier } from "@/services/SupplierService";
-import { getAllPurchaseReturn } from "@/services/PurchaseReturnService";
+import { getPurchaseReturnPage } from "@/services/PurchaseReturnService";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import type { SupplierData } from "@/types/SupplierData";
 import type { PurchaseReturnData } from "@/types/PurchaseReturnData";
 import { formatDate } from "@/utils/formatDate";
@@ -25,9 +26,6 @@ interface PurchaseReturnRow {
   id: string;
   returnNo: string;
   returnDate: string;
-  /** The `yyyy-mm-dd` part of the API value, kept for the date-range filter —
-   *  `returnDate` above is already formatted for display. */
-  returnDateIso: string;
   supplier: string;
   supplierId: number;
   invoiceNo: string;
@@ -61,7 +59,6 @@ const toReturnRow = (purchaseReturn: PurchaseReturnData): PurchaseReturnRow => {
     id: String(purchaseReturn.purchaseReturnId ?? purchaseReturn.returnNo),
     returnNo: purchaseReturn.returnNo,
     returnDate: formatDate(returnedOn),
-    returnDateIso: (returnedOn ?? "").split("T")[0],
     supplier: purchaseReturn.supplierName ?? "—",
     supplierId: purchaseReturn.supplierId,
     invoiceNo: purchaseReturn.invoiceNo ?? "—",
@@ -191,6 +188,7 @@ const PurchaseReturnContent = () => {
   const [dateTo, setDateTo] = useState("");
   const [suppliers, setSuppliers] = useState<SupplierData[]>([]);
   const [returns, setReturns] = useState<PurchaseReturnRow[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
@@ -201,18 +199,51 @@ const PurchaseReturnContent = () => {
       .catch((err) => console.error("Failed to fetch suppliers for the filter row:", err));
   }, []);
 
-  // Keyed on the view param so returning to the list refetches: a return
-  // raised or edited on any of those screens has to appear here behind it.
+  // Search goes to the server once typing pauses; a new search starts at page 1.
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const [appliedSearch, setAppliedSearch] = useState("");
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch);
+    setCurrentPage(1);
+  }
+
+  // Supplier / state / date changes also start again at page 1.
+  const withPageReset =
+    <T,>(setter: (value: T) => void) =>
+    (value: T) => {
+      setter(value);
+      setCurrentPage(1);
+    };
+
+  // One page at a time, filtered on the server. Also keyed on the view param so
+  // returning to the list refetches: a return raised or edited on any of the
+  // other screens has to appear here behind it.
   useEffect(() => {
     if (editView) return;
 
     let active = true;
     setIsLoading(true);
 
-    getAllPurchaseReturn()
-      .then((data) => {
+    getPurchaseReturnPage({
+      page: currentPage - 1,
+      size: PAGE_SIZE,
+      search: appliedSearch,
+      supplierId: supplierId !== "" ? Number(supplierId) : undefined,
+      state: state !== "" ? String(state) : undefined,
+      fromDate: dateFrom || undefined,
+      toDate: dateTo || undefined,
+    })
+      .then((result) => {
         if (!active) return;
-        setReturns(data.map(toReturnRow));
+        const content = result?.content ?? [];
+        const total = result?.totalElements ?? 0;
+        // A refetch can shrink the result past the current page; go to the last one.
+        if (content.length === 0 && total > 0 && currentPage > 1) {
+          setCurrentPage(Math.max(1, result?.totalPages ?? 1));
+          return;
+        }
+        setReturns(content.map(toReturnRow));
+        setTotalCount(total);
         setLoadError("");
       })
       .catch((err) => {
@@ -220,6 +251,7 @@ const PurchaseReturnContent = () => {
         console.error("Failed to fetch purchase returns:", err);
         setLoadError(err?.message || "Failed to fetch purchase returns.");
         setReturns([]);
+        setTotalCount(0);
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -228,7 +260,7 @@ const PurchaseReturnContent = () => {
     return () => {
       active = false;
     };
-  }, [editView]);
+  }, [editView, currentPage, appliedSearch, supplierId, state, dateFrom, dateTo]);
 
   const supplierOptions = useMemo(
     () =>
@@ -246,38 +278,6 @@ const PurchaseReturnContent = () => {
       ),
     [suppliers]
   );
-
-  // The endpoint takes no query parameters, so every filter in the row above
-  // is applied here over the full list it returns.
-  const filteredReturns = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    // A return carries a supplierId but no address, so the state filter has to
-    // go through the supplier list to find out where each one sits.
-    const stateBySupplierId = new Map(
-      suppliers.map((supplier) => [supplier.supplierId, supplier.state])
-    );
-
-    return returns.filter((row) => {
-      if (
-        query &&
-        ![row.supplier, row.returnNo, row.invoiceNo].some((field) =>
-          field.toLowerCase().includes(query)
-        )
-      ) {
-        return false;
-      }
-      if (supplierId !== "" && row.supplierId !== Number(supplierId)) return false;
-      if (state !== "" && stateBySupplierId.get(row.supplierId) !== state) return false;
-      if (dateFrom && row.returnDateIso && row.returnDateIso < dateFrom) return false;
-      if (dateTo && row.returnDateIso && row.returnDateIso > dateTo) return false;
-      return true;
-    });
-  }, [returns, suppliers, search, supplierId, state, dateFrom, dateTo]);
-
-  // Narrowing the list can leave the viewer on a page that no longer exists.
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, supplierId, state, dateFrom, dateTo]);
 
   if (showAdd) {
     return (
@@ -354,7 +354,7 @@ const PurchaseReturnContent = () => {
 
       <div className="flex w-full flex-col gap-sm sm:flex-row sm:items-start">
         <Input
-          placeholder="Search by Supplier Name, GSTIN, Contact Person..."
+          placeholder="Search by Return No., Invoice No., Supplier Name..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           leftIcon={<Search size={20} className="text-pneutral-500" />}
@@ -365,7 +365,7 @@ const PurchaseReturnContent = () => {
         <Dropdown
           options={supplierOptions}
           value={supplierId}
-          onChange={setSupplierId}
+          onChange={withPageReset(setSupplierId)}
           placeholder="All Suppliers"
           clearable
           className="w-full sm:w-40"
@@ -374,7 +374,7 @@ const PurchaseReturnContent = () => {
         <Dropdown
           options={stateOptions}
           value={state}
-          onChange={setState}
+          onChange={withPageReset(setState)}
           placeholder="All States"
           clearable
           className="w-full sm:w-40"
@@ -386,7 +386,7 @@ const PurchaseReturnContent = () => {
             type="date"
             value={dateFrom}
             max={dateTo || undefined}
-            onChange={(e) => setDateFrom(e.target.value)}
+            onChange={(e) => withPageReset(setDateFrom)(e.target.value)}
             aria-label="From date"
             className="w-full min-w-0 flex-1 bg-transparent text-label-l4 font-regular text-pneutral-900 outline-none sm:w-auto"
           />
@@ -395,7 +395,7 @@ const PurchaseReturnContent = () => {
             type="date"
             value={dateTo}
             min={dateFrom || undefined}
-            onChange={(e) => setDateTo(e.target.value)}
+            onChange={(e) => withPageReset(setDateTo)(e.target.value)}
             aria-label="To date"
             className="w-full min-w-0 flex-1 bg-transparent text-label-l4 font-regular text-pneutral-900 outline-none sm:w-auto"
           />
@@ -409,10 +409,7 @@ const PurchaseReturnContent = () => {
               `/dashboard/purchaseReturn?view=view&id=${id}${action ? `&action=${action}` : ""}`
             )
           )}
-          data={filteredReturns.slice(
-            (currentPage - 1) * PAGE_SIZE,
-            currentPage * PAGE_SIZE
-          )}
+          data={returns}
           emptyState={
             <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
               {isLoading
@@ -423,7 +420,7 @@ const PurchaseReturnContent = () => {
           pagination={{
             page: currentPage,
             pageSize: PAGE_SIZE,
-            totalItems: filteredReturns.length,
+            totalItems: totalCount,
             onPageChange: setCurrentPage,
           }}
         />

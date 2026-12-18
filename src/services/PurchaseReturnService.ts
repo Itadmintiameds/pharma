@@ -4,6 +4,8 @@ import {
   PurchaseReturnCreatePayload,
   PurchaseReturnData,
   PurchaseReturnEditPayload,
+  PurchaseReturnPage,
+  PurchaseReturnPageParams,
 } from '@/types/PurchaseReturnData';
 
 // Fetch all purchase returns for the selected pharmacy. A deleted draft is
@@ -15,6 +17,39 @@ export const getAllPurchaseReturn = async (): Promise<PurchaseReturnData[]> => {
     return (response.data ?? []).filter(
       (item: PurchaseReturnData) => !item.isDraftDeleted
     );
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch purchase returns.');
+  }
+};
+
+// Purchase return list screen: one page of returns, filtered on the server.
+// The add / edit / view screens keep using getAllPurchaseReturn, because they
+// total what is already returned across every return of a purchase.
+// GET /purchase-return/page -> PurchaseReturnController#getPurchaseReturnPage
+export const getPurchaseReturnPage = async ({
+  page,
+  size,
+  search,
+  supplierId,
+  state,
+  status,
+  fromDate,
+  toDate,
+}: PurchaseReturnPageParams): Promise<PurchaseReturnPage> => {
+  try {
+    const response = await api.get('/purchase-return/page', {
+      params: {
+        page,
+        size,
+        ...(search?.trim() ? { search: search.trim() } : {}),
+        ...(supplierId != null ? { supplierId } : {}),
+        ...(state ? { state } : {}),
+        ...(status ? { status } : {}),
+        ...(fromDate ? { fromDate } : {}),
+        ...(toDate ? { toDate } : {}),
+      },
+    });
+    return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch purchase returns.');
   }

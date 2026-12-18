@@ -22,13 +22,16 @@ import {
   dispatchAllocation,
   getRequestedByKpi,
   getWarehouseDistribution,
+  getWarehouseDistributionFilterOptions,
   getWarehouseDistributionList,
 } from '@/services/WarehouseDistributionService'
 import { showToast } from '@/app/components/common/Toast'
 import { formatDate, formatDateTime } from '@/utils/formatDate'
 import {
   DistributionStatus,
+  DistributionStoreOption,
   WarehouseDistributionData,
+  WarehouseDistributionFilterOptions,
   WarehouseDistributionKpi,
   WarehouseDistributionSummaryData,
 } from '@/types/WarehouseDistributionData'
@@ -321,8 +324,8 @@ const distributionStatusLabel: Record<DistributionStatus, string> = {
   STOCK_REJECTED: 'Rejected',
 }
 
-// Advanced Filters state — the whole list is fetched up front, so every
-// field here narrows `transferList` client-side rather than re-querying.
+// Advanced Filters state, sent to the server as query params on Search.
+// sourceStore / destinationStore hold store ids from the filter-options call.
 interface TransferFilters {
   transferNo: string
   sourceStore: string
@@ -341,44 +344,14 @@ const emptyTransferFilters: TransferFilters = {
   dateTo: '',
 }
 
-// De-duplicated, sorted {label, value} options for a store dropdown, built
-// from whichever store names/ids actually appear in the fetched list.
-const uniqueStoreOptions = (names: (string | undefined)[]): SelectOption[] =>
-  Array.from(new Set(names.filter((name): name is string => Boolean(name))))
-    .sort((a, b) => a.localeCompare(b))
-    .map((name) => ({ label: name, value: name }))
+// {label, value} options for a store dropdown: the store's name (its id when
+// the store no longer exists) as the label, its id as the value. The server
+// already sorts them by name.
+const toStoreOptions = (stores: DistributionStoreOption[]): SelectOption[] =>
+  stores.map((store) => ({ label: store.name || store.id, value: store.id }))
 
-const matchesTransferFilters = (
-  summary: WarehouseDistributionSummaryData,
-  filters: TransferFilters
-): boolean => {
-  if (
-    filters.transferNo &&
-    !summary.allocationNo.toLowerCase().includes(filters.transferNo.toLowerCase())
-  ) {
-    return false
-  }
-  if (filters.sourceStore && (summary.fromStore || summary.fromId) !== filters.sourceStore) {
-    return false
-  }
-  if (
-    filters.destinationStore &&
-    (summary.toStore || summary.toId) !== filters.destinationStore
-  ) {
-    return false
-  }
-  if (filters.status && summary.currentStatus !== filters.status) {
-    return false
-  }
-  const allocationDate = summary.allocationDate?.slice(0, 10)
-  if (filters.dateFrom && (!allocationDate || allocationDate < filters.dateFrom)) {
-    return false
-  }
-  if (filters.dateTo && (!allocationDate || allocationDate > filters.dateTo)) {
-    return false
-  }
-  return true
-}
+const hasAnyFilter = (filters: TransferFilters): boolean =>
+  Object.values(filters).some((value) => value !== '')
 
 const toTransferRow = (summary: WarehouseDistributionSummaryData): TransferRow => ({
   transferNo: summary.allocationNo,
@@ -624,35 +597,102 @@ const page = () => {
   // rather than just having been created by the wizard).
   const [isLoadingSummary, setIsLoadingSummary] = useState(false)
 
-  // Transfer Explorer's table — this warehouse's distributions, incoming and
-  // outgoing, fetched fresh whenever the list view is shown (so it reflects a
-  // just-created or just-dispatched allocation on the way back to it).
+  // Advanced Filters: `filterDraft` holds whatever the user has typed/picked;
+  // `appliedFilters` is what is sent to the server, and only moves in step with
+  // the draft when Search is clicked (Clear resets both at once).
+  const [filterDraft, setFilterDraft] = useState<TransferFilters>(emptyTransferFilters)
+  const [appliedFilters, setAppliedFilters] = useState<TransferFilters>(emptyTransferFilters)
+
+  // Transfer List pagination — one page is fetched from the server at a time.
+  const TRANSFER_LIST_PAGE_SIZE = 5
+  const [transferListPage, setTransferListPage] = useState(1)
+
+  // A new search always starts again at page 1.
+  const handleSearchFilters = () => {
+    setAppliedFilters(filterDraft)
+    setTransferListPage(1)
+  }
+  const handleClearFilters = () => {
+    setFilterDraft(emptyTransferFilters)
+    setAppliedFilters(emptyTransferFilters)
+    setTransferListPage(1)
+  }
+
+  // Transfer Explorer's table — one page of this warehouse's distributions,
+  // incoming and outgoing, fetched fresh whenever the list view is shown (so it
+  // reflects a just-created or just-dispatched allocation on the way back to it).
   const [transferList, setTransferList] = useState<WarehouseDistributionSummaryData[]>([])
+  const [transferListTotal, setTransferListTotal] = useState(0)
   const [isLoadingTransferList, setIsLoadingTransferList] = useState(true)
   // Transfer Explorer stat cards, computed server-side (see getRequestedByKpi).
   const [kpi, setKpi] = useState<WarehouseDistributionKpi | null>(null)
+  // Store dropdowns: the list is paged, so they come from the server rather
+  // than from the rows on screen.
+  const [filterOptions, setFilterOptions] = useState<WarehouseDistributionFilterOptions>({
+    sourceStores: [],
+    destinationStores: [],
+  })
 
   useEffect(() => {
     if (view !== 'list') return
     let active = true
-    const fetchTransferList = async () => {
-      setIsLoadingTransferList(true)
-      try {
-        const [data, kpiData] = await Promise.all([
-          getWarehouseDistributionList(),
-          getRequestedByKpi(),
-        ])
-        if (active) {
-          setTransferList(data)
-          setKpi(kpiData)
+    setIsLoadingTransferList(true)
+
+    getWarehouseDistributionList({
+      page: transferListPage - 1,
+      size: TRANSFER_LIST_PAGE_SIZE,
+      search: appliedFilters.transferNo,
+      status: (appliedFilters.status || undefined) as DistributionStatus | undefined,
+      fromDate: appliedFilters.dateFrom || undefined,
+      toDate: appliedFilters.dateTo || undefined,
+      sourceId: appliedFilters.sourceStore || undefined,
+      destinationId: appliedFilters.destinationStore || undefined,
+    })
+      .then((result) => {
+        if (!active) return
+        const content = result?.content ?? []
+        const total = result?.totalElements ?? 0
+        // A refetch can shrink the result past the current page; go to the last one.
+        if (content.length === 0 && total > 0 && transferListPage > 1) {
+          setTransferListPage(Math.max(1, result?.totalPages ?? 1))
+          return
         }
-      } catch (err) {
+        setTransferList(content)
+        setTransferListTotal(total)
+      })
+      .catch((err) => {
+        if (!active) return
         console.error('Failed to fetch the warehouse distribution list', err)
-      } finally {
+        setTransferList([])
+        setTransferListTotal(0)
+      })
+      .finally(() => {
         if (active) setIsLoadingTransferList(false)
-      }
+      })
+
+    return () => {
+      active = false
     }
-    fetchTransferList()
+  }, [view, transferListPage, appliedFilters])
+
+  // The stat cards and store dropdowns cover the whole warehouse, not the
+  // filtered page, so they only reload when the list view is shown again.
+  useEffect(() => {
+    if (view !== 'list') return
+    let active = true
+
+    getRequestedByKpi()
+      .then((kpiData) => {
+        if (active) setKpi(kpiData)
+      })
+      .catch((err) => console.error('Failed to fetch the warehouse distribution KPIs', err))
+
+    getWarehouseDistributionFilterOptions()
+      .then((options) => {
+        if (active) setFilterOptions(options)
+      })
+      .catch((err) => console.error('Failed to fetch the transfer filter options', err))
+
     return () => {
       active = false
     }
@@ -660,47 +700,16 @@ const page = () => {
 
   const statCards = buildStatCards(kpi)
 
-  // Advanced Filters: the list is fetched in full, so filtering happens
-  // client-side. `filterDraft` holds whatever the user has typed/picked;
-  // `appliedFilters` is what actually narrows the table, and only moves in
-  // step with the draft when Search is clicked (Clear resets both at once).
-  const [filterDraft, setFilterDraft] = useState<TransferFilters>(emptyTransferFilters)
-  const [appliedFilters, setAppliedFilters] = useState<TransferFilters>(emptyTransferFilters)
-
-  const handleSearchFilters = () => setAppliedFilters(filterDraft)
-  const handleClearFilters = () => {
-    setFilterDraft(emptyTransferFilters)
-    setAppliedFilters(emptyTransferFilters)
-  }
-
   const sourceStoreOptions = useMemo(
-    () => uniqueStoreOptions(transferList.map((t) => t.fromStore || t.fromId)),
-    [transferList]
+    () => toStoreOptions(filterOptions.sourceStores),
+    [filterOptions]
   )
   const destinationStoreOptions = useMemo(
-    () => uniqueStoreOptions(transferList.map((t) => t.toStore || t.toId)),
-    [transferList]
+    () => toStoreOptions(filterOptions.destinationStores),
+    [filterOptions]
   )
   const statusOptions: SelectOption[] = Object.entries(distributionStatusLabel).map(
     ([value, label]) => ({ value, label })
-  )
-
-  const filteredTransferList = useMemo(
-    () => transferList.filter((summary) => matchesTransferFilters(summary, appliedFilters)),
-    [transferList, appliedFilters]
-  )
-
-  // Transfer List pagination — fetched in full, so pages are sliced client-side.
-  const TRANSFER_LIST_PAGE_SIZE = 5
-  const [transferListPage, setTransferListPage] = useState(1)
-
-  useEffect(() => {
-    setTransferListPage(1)
-  }, [filteredTransferList])
-
-  const pagedTransferList = filteredTransferList.slice(
-    (transferListPage - 1) * TRANSFER_LIST_PAGE_SIZE,
-    transferListPage * TRANSFER_LIST_PAGE_SIZE
   )
 
   const updateDraft = (patch: Partial<AllocationDraft>) =>
@@ -1118,7 +1127,7 @@ const page = () => {
 
       <div className="flex w-full flex-col items-start gap-4 rounded-2xl border border-pneutral-200 bg-white p-4">
         <p className="text-label-l5 font-semibold text-primary-800">
-          Transfer List ({filteredTransferList.length})
+          Transfer List ({transferListTotal})
         </p>
 
         <div className="w-full overflow-x-auto rounded-sm border border-pneutral-200">
@@ -1127,14 +1136,14 @@ const page = () => {
             <div className="flex min-w-271 items-center justify-center py-10 text-p3 text-pneutral-500">
               Loading transfers...
             </div>
-          ) : filteredTransferList.length === 0 ? (
+          ) : transferList.length === 0 ? (
             <div className="flex min-w-271 items-center justify-center py-10 text-p3 text-pneutral-500">
-              {transferList.length === 0
-                ? 'No transfers found.'
-                : 'No transfers match the selected filters.'}
+              {hasAnyFilter(appliedFilters)
+                ? 'No transfers match the selected filters.'
+                : 'No transfers found.'}
             </div>
           ) : (
-            pagedTransferList.map((summary) => (
+            transferList.map((summary) => (
               <TransferTableRow
                 key={summary.warehouseDistributionId}
                 row={toTransferRow(summary)}
@@ -1144,12 +1153,12 @@ const page = () => {
           )}
         </div>
 
-        {!isLoadingTransferList && filteredTransferList.length > 0 && (
+        {!isLoadingTransferList && transferListTotal > 0 && (
           <div className="w-full">
             <PaginationFooter
               page={transferListPage}
               pageSize={TRANSFER_LIST_PAGE_SIZE}
-              totalItems={filteredTransferList.length}
+              totalItems={transferListTotal}
               onPageChange={setTransferListPage}
             />
           </div>

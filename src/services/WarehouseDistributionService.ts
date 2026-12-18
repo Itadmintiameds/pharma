@@ -5,7 +5,8 @@ import {
   DispatchWarehouseDistributionRequest,
   ReceiveWarehouseDistributionRequest,
   WarehouseDistributionData,
-  WarehouseDistributionSummaryData,
+  WarehouseDistributionFilterOptions,
+  WarehouseDistributionListParams,
   WarehouseDistributionReceiptKpi,
   WarehouseDistributionTransferKpi,
   WarehouseDistributionKpi,
@@ -37,19 +38,42 @@ export const getNextAllocationNo = async (): Promise<string> => {
   }
 };
 
-// List this warehouse's distributions (incoming + outgoing) as summary rows,
-// for the Transfer Explorer table.
+// Transfer Explorer table: one page of this warehouse's distributions (incoming +
+// outgoing) as summary rows, filtered on the server.
 // GET /warehouse/distribution/warehouse/list -> WarehouseDistributionController#getAll
-export const getWarehouseDistributionList = async (): Promise<
-  WarehouseDistributionSummaryData[]
-> => {
+export const getWarehouseDistributionList = async ({
+  sourceId,
+  destinationId,
+  ...params
+}: WarehouseDistributionListParams): Promise<WarehouseDistributionSummaryPage> => {
   try {
-    const response = await api.get('/warehouse/distribution/warehouse/list');
-    return response.data ?? [];
+    const response = await api.get('/warehouse/distribution/warehouse/list', {
+      params: {
+        ...distributionPageParams(params),
+        ...(sourceId ? { sourceId } : {}),
+        ...(destinationId ? { destinationId } : {}),
+      },
+    });
+    return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch the warehouse distribution list.');
   }
 };
+
+// Transfer Explorer store dropdowns: every store at either end of the list.
+// GET /warehouse/distribution/warehouse/list/filter-options -> WarehouseDistributionController#getListFilterOptions
+export const getWarehouseDistributionFilterOptions =
+  async (): Promise<WarehouseDistributionFilterOptions> => {
+    try {
+      const response = await api.get('/warehouse/distribution/warehouse/list/filter-options');
+      return {
+        sourceStores: response.data?.sourceStores ?? [],
+        destinationStores: response.data?.destinationStores ?? [],
+      };
+    } catch (error) {
+      throw handleApiError(error, 'Failed to fetch the transfer filter options.');
+    }
+  };
 
 // Transfer Explorer KPIs: totals/completed/pending/ready-to-dispatch over the
 // distributions the current store originated, computed server-side.
