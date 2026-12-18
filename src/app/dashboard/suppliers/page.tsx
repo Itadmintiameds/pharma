@@ -10,7 +10,8 @@ import Input from "@/app/components/common/Input";
 import Dropdown from "@/app/components/common/Dropdown";
 import StatusBadge from "@/app/components/common/table/StatusBadge";
 import DataTable from "@/app/components/common/table/DataTable";
-import { getAllSupplier } from "@/services/SupplierService";
+import { getSupplierFilterOptions, getSupplierPage } from "@/services/SupplierService";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import Supplier from "./components/Supplier";
 import SupplierView from "./components/SupplierView";
 
@@ -142,8 +143,28 @@ const SuppliersContent = () => {
   const [state, setState] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
 
+  // The current page only; the server pages and filters.
   const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [totalCount, setTotalCount] = useState(0);
+  const [states, setStates] = useState<string[]>([]);
+
+  // Search goes to the server once typing pauses; a new search starts at page 1.
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const [appliedSearch, setAppliedSearch] = useState("");
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch);
+    setCurrentPage(1);
+  }
+
+  // Status / state changes also start again at page 1.
+  const changeStatus = (value: string) => {
+    setStatus(value);
+    setCurrentPage(1);
+  };
+  const changeState = (value: string) => {
+    setState(value);
+    setCurrentPage(1);
+  };
 
   // Which screen is showing is kept in state, not the URL, so supplier ids
   // and actions never appear in the address bar. The one exception is the
@@ -160,77 +181,80 @@ const SuppliersContent = () => {
 
   const showList = () => setScreen({ view: "list" });
 
+  const onList = screen.view === "list";
+
+  // "Loading suppliers…" shows until the response for the current request lands.
+  const requestKey = JSON.stringify({ appliedSearch, status, state, currentPage, onList });
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const loading = settledKey !== requestKey;
+
   useEffect(() => {
     // Refetch whenever we land back on the list (e.g. after add/view closes)
     // so a newly added supplier shows up without a full page reload, and a
-    // single-supplier view doesn't need the whole list.
-    if (screen.view !== "list") return;
+    // single-supplier view doesn't need the list.
+    if (!onList) return;
 
     let active = true;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const data = await getAllSupplier();
-        if (active) {
-          setSuppliers(
-            data.map((s, index) => ({
-              id: s.supplierId ?? index + 1,
-              name: s.supplierName,
-              gstin: s.gstinNo || "—",
-              contactPerson: s.contactPersonName || "—",
-              mobileNumber: s.mobileNumber ? String(s.mobileNumber) : "—",
-              city: s.city || "—",
-              state: s.state || "—",
-              status: s.status === "INACTIVE" ? "Inactive" : "Active",
-            }))
-          );
-        }
-      } catch (error) {
-        console.error("Unable to fetch suppliers", error);
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
 
-    load();
+    getSupplierPage({
+      page: currentPage - 1,
+      size: PAGE_SIZE,
+      search: appliedSearch,
+      status,
+      state,
+    })
+      .then((result) => {
+        if (!active) return;
+        setSuppliers(
+          result.content.map((s, index) => ({
+            id: s.supplierId ?? index + 1,
+            name: s.supplierName,
+            gstin: s.gstinNo || "—",
+            contactPerson: s.contactPersonName || "—",
+            mobileNumber: s.mobileNumber ? String(s.mobileNumber) : "—",
+            city: s.city || "—",
+            state: s.state || "—",
+            status: s.status === "INACTIVE" ? "Inactive" : "Active",
+          }))
+        );
+        setTotalCount(result.totalElements);
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error("Unable to fetch suppliers", error);
+        setSuppliers([]);
+        setTotalCount(0);
+      })
+      .finally(() => {
+        if (active) setSettledKey(requestKey);
+      });
 
     return () => {
       active = false;
     };
-  }, [screen.view]);
+  }, [onList, currentPage, appliedSearch, status, state, requestKey]);
 
-  // Only offer states that at least one supplier is actually in.
-  const stateOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(suppliers.map((s) => s.state).filter((s) => s && s !== "—"))
-      )
-        .sort((a, b) => a.localeCompare(b))
-        .map((s) => ({ label: s, value: s })),
-    [suppliers]
-  );
-
-  const filteredSuppliers = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return suppliers.filter((s) => {
-      if (status && s.status !== status) return false;
-      if (state && s.state !== state) return false;
-      if (query) {
-        const haystack = `${s.name} ${s.gstin} ${s.contactPerson}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-      return true;
-    });
-  }, [suppliers, search, status, state]);
-
-  const pageData = filteredSuppliers.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
-  );
-
+  // Only offer states that at least one supplier is actually in. Reloaded with the
+  // list, since an added or edited supplier can bring a new state.
   useEffect(() => {
-    setCurrentPage(1);
-  }, [search, status, state]);
+    if (!onList) return;
+
+    let active = true;
+    getSupplierFilterOptions()
+      .then((options) => {
+        if (active) setStates(options.states);
+      })
+      .catch((error) => console.error("Unable to fetch supplier states", error));
+
+    return () => {
+      active = false;
+    };
+  }, [onList]);
+
+  const stateOptions = useMemo(
+    () => states.map((s) => ({ label: s, value: s })),
+    [states]
+  );
 
   if (screen.view === "add") {
     return <Supplier returnTo={returnTo} onClose={showList} />;
@@ -292,7 +316,7 @@ const SuppliersContent = () => {
         <Dropdown
           options={STATUS_OPTIONS}
           value={status}
-          onChange={setStatus}
+          onChange={changeStatus}
           placeholder="All Status"
           className="w-full sm:w-40"
         />
@@ -300,7 +324,7 @@ const SuppliersContent = () => {
         <Dropdown
           options={stateOptions}
           value={state}
-          onChange={setState}
+          onChange={changeState}
           placeholder="All States"
           className="w-full sm:w-40"
         />
@@ -314,7 +338,7 @@ const SuppliersContent = () => {
             (id) => setScreen({ view: "view", id }),
             (id) => setScreen({ view: "edit", id })
           )}
-          data={pageData}
+          data={suppliers}
           emptyState={
             <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
               {loading ? "Loading suppliers…" : "No suppliers found."}
@@ -323,7 +347,7 @@ const SuppliersContent = () => {
           pagination={{
             page: currentPage,
             pageSize: PAGE_SIZE,
-            totalItems: filteredSuppliers.length,
+            totalItems: totalCount,
             onPageChange: setCurrentPage,
           }}
         />

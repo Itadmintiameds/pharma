@@ -1,6 +1,11 @@
 import api from '@/utils/api';
 import { handleApiError } from '@/utils/errorHandler';
-import { SupplierData } from '@/types/SupplierData';
+import {
+  SupplierData,
+  SupplierFilterOptions,
+  SupplierPage,
+  SupplierPageParams,
+} from '@/types/SupplierData';
 
 // Create a new supplier
 export const createSupplier = async (data: SupplierData): Promise<SupplierData> => {
@@ -19,6 +24,42 @@ export const getAllSupplier = async (): Promise<SupplierData[]> => {
     return response.data;
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch suppliers.');
+  }
+};
+
+// Supplier list screen: one page of the selected location's suppliers, filtered
+// on the server. getAllSupplier stays for dropdowns that need every supplier.
+export const getSupplierPage = async ({
+  page,
+  size,
+  search,
+  status,
+  state,
+}: SupplierPageParams): Promise<SupplierPage> => {
+  try {
+    const response = await api.get('/supplier/page', {
+      params: {
+        page,
+        size,
+        // Left out when empty, so the server applies no filter.
+        ...(search?.trim() ? { search: search.trim() } : {}),
+        ...(status ? { status } : {}),
+        ...(state ? { state } : {}),
+      },
+    });
+    return response.data;
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch suppliers.');
+  }
+};
+
+// States the selected location's suppliers are in, for the state filter.
+export const getSupplierFilterOptions = async (): Promise<SupplierFilterOptions> => {
+  try {
+    const response = await api.get('/supplier/filter-options');
+    return response.data;
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch supplier filter options.');
   }
 };
 

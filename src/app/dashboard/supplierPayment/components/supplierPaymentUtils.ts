@@ -4,6 +4,24 @@ import type { EligibleInvoice } from "./CreateSupplierPayment";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
+/**
+ * The purchase fields the invoice helpers below read. A full PurchaseData fits,
+ * and so does a row of GET /supplier-payments/page, which carries them inline.
+ */
+export type InvoiceSource = Partial<
+  Pick<
+    PurchaseData,
+    | "supplierId"
+    | "supplierName"
+    | "invoiceNo"
+    | "grnNo"
+    | "invoiceDate"
+    | "paymentType"
+    | "totalNetAmount"
+    | "creditDays"
+  >
+>;
+
 /** A date as "dd-mm-yyyy hh:mm AM", the Recorded On of a payment. */
 export const formatRecordedAt = (date: Date) => {
   const time = date.toLocaleTimeString("en-US", {
@@ -21,7 +39,7 @@ export const toIsoDate = (date: Date) =>
 export const isoDatePart = (value?: string) => (value ?? "").split("T")[0];
 
 /** Invoice date + credit days as yyyy-mm-dd, or "" for a cash purchase. */
-export const getDueDateIso = (purchase?: PurchaseData) => {
+export const getDueDateIso = (purchase?: InvoiceSource) => {
   const invoiceDate = isoDatePart(purchase?.invoiceDate);
   if (!invoiceDate || !purchase?.creditDays) return "";
   const due = new Date(`${invoiceDate}T00:00:00`);
@@ -30,7 +48,7 @@ export const getDueDateIso = (purchase?: PurchaseData) => {
 };
 
 /** What the supplier is owed for a purchase: its net amount. */
-export const getInvoiceAmount = (purchase?: PurchaseData) =>
+export const getInvoiceAmount = (purchase?: InvoiceSource) =>
   purchase?.totalNetAmount ?? 0;
 
 /** "CREDIT" → "Credit". */
@@ -53,7 +71,7 @@ export const sumPaidForPurchase = (
 
 /** A purchase as the invoice a supplier payment is made against. */
 export const toEligibleInvoice = (
-  purchase: PurchaseData | undefined,
+  purchase: InvoiceSource | undefined,
   purchaseId: number,
   totalPaidAmount: number
 ): EligibleInvoice => {

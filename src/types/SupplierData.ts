@@ -35,3 +35,28 @@ export interface SupplierData {
   modifiedBy?: string;
   modifiedAt?: string;
 }
+
+// One page of GET /supplier/page (PageResponse.java). page is zero-based.
+export interface SupplierPage {
+  content: SupplierData[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+// Query params for GET /supplier/page. Empty values are left out.
+export interface SupplierPageParams {
+  page: number;
+  size: number;
+  search?: string;
+  /** "Active" (anything not INACTIVE), "Inactive" or "Blocked" */
+  status?: string;
+  /** Exact state, as GET /supplier/filter-options lists it */
+  state?: string;
+}
+
+// GET /supplier/filter-options
+export interface SupplierFilterOptions {
+  states: string[];
+}

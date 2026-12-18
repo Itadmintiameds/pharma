@@ -27,20 +27,21 @@ import ViewSupplierPayment, {
   SupplierPaymentRecord,
 } from "./components/ViewSupplierPayment";
 import {
-  getAllSupplierPayments,
+  getSupplierPaymentFilterOptions,
   getSupplierPaymentKpis,
+  getSupplierPaymentPage,
 } from "@/services/SupplierPaymentService";
-import { getAllPurchases } from "@/services/PurchaseServiceNew";
 import {
   SupplierPaymentData,
+  SupplierPaymentFilterOptions,
   SupplierPaymentKpiResponse,
+  SupplierPaymentListItem,
 } from "@/types/SupplierPaymentData";
-import { PurchaseData } from "@/types/PurchaseData";
 import {
+  InvoiceSource,
   formatRecordedAt,
   getInvoiceAmount,
   isoDatePart,
-  sumPaidForPurchase,
   toEligibleInvoice,
 } from "./components/supplierPaymentUtils";
 
@@ -71,53 +72,46 @@ const toPaymentRecord = (row: SupplierPaymentRow): SupplierPaymentRecord => ({
 });
 
 /**
- * The payment API only carries supplierId / purchaseId, so the supplier,
- * invoice and GRN shown per payment come from the purchase it was made against.
- * Newest payment first.
+ * One row of GET /supplier-payments/page. The server joins in the purchase's
+ * supplier, invoice and GRN details and what was paid on it before this
+ * payment, so View shows the invoice as it stood just before it.
  */
-const toSupplierPaymentRows = (
-  payments: SupplierPaymentData[],
-  purchases: PurchaseData[]
-): SupplierPaymentRow[] => {
-  const purchaseById = new Map(purchases.map((p) => [p.purchaseId, p]));
+const toSupplierPaymentRow = (payment: SupplierPaymentListItem): SupplierPaymentRow => {
+  const id = payment.supplierPaymentId ?? 0;
+  const purchase: InvoiceSource = {
+    supplierId: payment.supplierId,
+    supplierName: payment.supplierName,
+    invoiceNo: payment.invoiceNo,
+    grnNo: payment.grnNo,
+    invoiceDate: payment.invoiceDate,
+    paymentType: payment.paymentType,
+    totalNetAmount: payment.invoiceAmount,
+    creditDays: payment.creditDays,
+  };
+  const createdAt = payment.createdAt ? new Date(payment.createdAt) : null;
 
-  return [...payments]
-    .sort((a, b) => (b.supplierPaymentId ?? 0) - (a.supplierPaymentId ?? 0))
-    .map((payment) => {
-      const id = payment.supplierPaymentId ?? 0;
-      const purchase = purchaseById.get(payment.purchaseId);
-      const invoiceAmount = getInvoiceAmount(purchase);
-      // What had been paid on the same purchase before this payment, so View
-      // shows the invoice as it stood just before it.
-      const totalPaidBefore = sumPaidForPurchase(
-        payments.filter((other) => (other.supplierPaymentId ?? 0) < id),
-        payment.purchaseId
-      );
-      const createdAt = payment.createdAt ? new Date(payment.createdAt) : null;
-
-      return {
-        id,
-        paymentNo: payment.supplierPaymentNo ?? "—",
-        paymentDateIso: isoDatePart(payment.supplierPaymentDate),
-        supplierName: purchase?.supplierName ?? "—",
-        invoiceNo: purchase?.invoiceNo ?? "—",
-        grnNo: purchase?.grnNo ?? "—",
-        invoiceAmount,
-        paymentAmount: payment.paymentAmount ?? 0,
-        paymentMode: payment.paymentMode ?? "—",
-        details: {
-          referenceNo: payment.transactionNo ?? "",
-          remarks: payment.remarks ?? "",
-          // createdBy is the recording user's id
-          recordedBy: payment.createdBy ?? "",
-          recordedAt:
-            createdAt && !Number.isNaN(createdAt.getTime())
-              ? formatRecordedAt(createdAt)
-              : "",
-          invoice: toEligibleInvoice(purchase, payment.purchaseId, totalPaidBefore),
-        },
-      };
-    });
+  return {
+    id,
+    paymentNo: payment.supplierPaymentNo ?? "—",
+    paymentDateIso: isoDatePart(payment.supplierPaymentDate),
+    supplierName: payment.supplierName ?? "—",
+    invoiceNo: payment.invoiceNo ?? "—",
+    grnNo: payment.grnNo ?? "—",
+    invoiceAmount: getInvoiceAmount(purchase),
+    paymentAmount: payment.paymentAmount ?? 0,
+    paymentMode: payment.paymentMode ?? "—",
+    details: {
+      referenceNo: payment.transactionNo ?? "",
+      remarks: payment.remarks ?? "",
+      // createdBy is the recording user's id
+      recordedBy: payment.createdBy ?? "",
+      recordedAt:
+        createdAt && !Number.isNaN(createdAt.getTime())
+          ? formatRecordedAt(createdAt)
+          : "",
+      invoice: toEligibleInvoice(purchase, payment.purchaseId, payment.totalPaidBefore ?? 0),
+    },
+  };
 };
 
 const PAYMENT_MODES = ["Cash", "UPI", "Cheque", "Bank Transfer"];
@@ -376,24 +370,8 @@ const buildSupplierPaymentColumns = (
   },
 ];
 
-const applySupplierPaymentFilters = (
-  rows: SupplierPaymentRow[],
-  { search, fromDate, toDate, supplier, paymentMode }: SupplierPaymentFilters
-) => {
-  const query = search.trim().toLowerCase();
-
-  return rows.filter(
-    (row) =>
-      (!query ||
-        [row.paymentNo, row.invoiceNo, row.grnNo, row.supplierName].some(
-          (value) => value.toLowerCase().includes(query)
-        )) &&
-      (!fromDate || row.paymentDateIso >= fromDate) &&
-      (!toDate || row.paymentDateIso <= toDate) &&
-      (!supplier || row.supplierName === supplier) &&
-      (!paymentMode || row.paymentMode === paymentMode)
-  );
-};
+const hasAnyFilter = (filters: SupplierPaymentFilters) =>
+  Object.values(filters).some((value) => value.trim() !== "");
 
 /** Centered icon + message block that replaces the table — Figma "SP Empty State". */
 const SupplierPaymentEmptyState = ({
@@ -421,9 +399,13 @@ const SupplierPaymentEmptyState = ({
 );
 
 const SupplierPayment = () => {
+  // The current page only; the server pages and filters.
   const [payments, setPayments] = useState<SupplierPaymentRow[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [supplierChoices, setSupplierChoices] = useState<
+    SupplierPaymentFilterOptions["suppliers"]
+  >([]);
   const [kpis, setKpis] = useState<SupplierPaymentKpiResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
@@ -446,13 +428,27 @@ const SupplierPayment = () => {
   // Bumped after a payment is saved so the list, KPIs and View reload.
   const [reloadKey, setReloadKey] = useState(0);
 
+  // "Loading…" shows until the response for the current request lands.
+  const requestKey = JSON.stringify({ appliedFilters, currentPage, pageSize, reloadKey });
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const isLoading = settledKey !== requestKey;
+
   useEffect(() => {
     let active = true;
 
-    Promise.all([getAllSupplierPayments(), getAllPurchases()])
-      .then(([paymentData, purchaseData]) => {
+    getSupplierPaymentPage({
+      page: currentPage - 1,
+      size: pageSize,
+      search: appliedFilters.search,
+      fromDate: appliedFilters.fromDate,
+      toDate: appliedFilters.toDate,
+      supplierId: appliedFilters.supplier ? Number(appliedFilters.supplier) : undefined,
+      paymentMode: appliedFilters.paymentMode,
+    })
+      .then((result) => {
         if (!active) return;
-        setPayments(toSupplierPaymentRows(paymentData, purchaseData));
+        setPayments(result.content.map(toSupplierPaymentRow));
+        setTotalCount(result.totalElements);
         setLoadError("");
       })
       .catch((err) => {
@@ -460,10 +456,26 @@ const SupplierPayment = () => {
         console.error("Failed to fetch supplier payments:", err);
         setLoadError(err?.message || "Failed to fetch supplier payments.");
         setPayments([]);
+        setTotalCount(0);
       })
       .finally(() => {
-        if (active) setIsLoading(false);
+        if (active) setSettledKey(requestKey);
       });
+
+    return () => {
+      active = false;
+    };
+  }, [appliedFilters, currentPage, pageSize, reloadKey, requestKey]);
+
+  useEffect(() => {
+    let active = true;
+
+    // Supplier filter choices: suppliers with at least one payment here.
+    getSupplierPaymentFilterOptions()
+      .then((options) => {
+        if (active) setSupplierChoices(options.suppliers);
+      })
+      .catch((err) => console.error("Failed to fetch supplier payment filter options:", err));
 
     // The KPI cards load on their own so a KPI failure doesn't hide the list.
     getSupplierPaymentKpis()
@@ -483,9 +495,10 @@ const SupplierPayment = () => {
 
   const supplierOptions = [
     { label: "All Suppliers", value: "" },
-    ...Array.from(new Set(payments.map((row) => row.supplierName))).map(
-      (name) => ({ label: name, value: name })
-    ),
+    ...supplierChoices.map((s) => ({
+      label: s.supplierName ?? "—",
+      value: String(s.supplierId),
+    })),
   ];
 
   const updateFilters = (patch: Partial<SupplierPaymentFilters>) =>
@@ -550,9 +563,13 @@ const SupplierPayment = () => {
 
   // ReviewSupplierPayment has already saved it; reload so the new payment is
   // in the list (and in View) behind the success modal.
+  // The list reloads at page 1 with no filters: the new payment is the newest,
+  // so it is the first row there, which "View" in the success modal opens.
   const confirmPayment = (saved: SupplierPaymentData) => {
     if (!draft) return;
-    setIsLoading(true);
+    setFilters(EMPTY_FILTERS);
+    setAppliedFilters(EMPTY_FILTERS);
+    setCurrentPage(1);
     setReloadKey((key) => key + 1);
     setConfirmed({
       id: saved.supplierPaymentId ?? 0,
@@ -584,7 +601,6 @@ const SupplierPayment = () => {
     );
   }
 
-  const filteredPayments = applySupplierPaymentFilters(payments, appliedFilters);
   const rowOffset = (currentPage - 1) * pageSize;
 
   return (
@@ -709,14 +725,14 @@ const SupplierPayment = () => {
           <div className="flex h-40 items-center justify-center text-label-l4 text-pneutral-500">
             {isLoading ? "Loading supplier payments..." : loadError}
           </div>
-        ) : payments.length === 0 ? (
+        ) : totalCount === 0 && !hasAnyFilter(appliedFilters) ? (
           /* SP Empty State — Figma node 4312:52335 */
           <SupplierPaymentEmptyState
             icon={<Banknote size={32} strokeWidth={1.5} className="text-primary-800" />}
             title="No Supplier Payments Found."
             description="Recorded supplier payments will appear here."
           />
-        ) : filteredPayments.length === 0 ? (
+        ) : totalCount === 0 ? (
           /* SP No-Match State — Figma node 4312:52374 */
           <SupplierPaymentEmptyState
             icon={<Search size={32} strokeWidth={1.5} className="text-primary-800" />}
@@ -730,16 +746,16 @@ const SupplierPayment = () => {
             <div className="w-full [&>div]:overflow-x-auto [&>div]:rounded-lg [&>div]:shadow-none [&_table]:min-w-238 [&_thead_tr]:h-16 [&_th]:border-pneutral-200 [&_th]:px-sm [&_th]:py-xsm [&_th]:font-work-sans [&_th]:text-label-l3 [&_th]:font-semibold [&_th]:text-pneutral-50 [&_tbody_tr]:h-17 [&_td]:px-sm [&_td]:py-xsm [&_td]:wrap-break-word">
               <DataTable
                 columns={buildSupplierPaymentColumns(rowOffset, (row) => openView(row.id))}
-                data={filteredPayments.slice(rowOffset, rowOffset + pageSize)}
+                data={payments}
               />
             </div>
 
             {/* SP Pagination Row */}
             <div className="flex w-full flex-col gap-sm lg:flex-row lg:items-center">
               <p className="min-w-0 flex-1 text-p3 font-regular text-pneutral-500">
-                Showing {filteredPayments.length === 0 ? 0 : rowOffset + 1} to{" "}
-                {Math.min(rowOffset + pageSize, filteredPayments.length)} of{" "}
-                {filteredPayments.length} records
+                Showing {totalCount === 0 ? 0 : rowOffset + 1} to{" "}
+                {Math.min(rowOffset + pageSize, totalCount)} of{" "}
+                {totalCount} records
               </p>
 
               <div className="flex flex-wrap items-center gap-sm lg:gap-xlg">
@@ -779,7 +795,7 @@ const SupplierPayment = () => {
                   <PaginationControl
                     page={currentPage}
                     pageSize={pageSize}
-                    totalItems={filteredPayments.length}
+                    totalItems={totalCount}
                     onPageChange={setCurrentPage}
                   />
                 </div>
