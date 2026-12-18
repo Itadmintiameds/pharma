@@ -27,6 +27,32 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { logout } from "@/services/AuthService";
+
+type SidebarIcon = React.ComponentType<{ size?: number; className?: string }>;
+
+/**
+ * Figma's `document-currency-rupee/outline` (no lucide equivalent). The SVG is
+ * used as a mask so it follows the item's text colour — light normally, dark
+ * when active or hovered — the same way the lucide icons do.
+ */
+const StockIndentIcon: SidebarIcon = ({ size = 16, className }) => (
+  <span
+    aria-hidden
+    className={`inline-block bg-current ${className ?? ""}`}
+    style={{
+      width: size,
+      height: size,
+      WebkitMaskImage: "url(/sidebar/StockIndent.svg)",
+      maskImage: "url(/sidebar/StockIndent.svg)",
+      WebkitMaskSize: "contain",
+      maskSize: "contain",
+      WebkitMaskRepeat: "no-repeat",
+      maskRepeat: "no-repeat",
+      WebkitMaskPosition: "center",
+      maskPosition: "center",
+    }}
+  />
+);
 import Image from "next/image";
 
 /** Shown above Logout. Update this on every release. */
@@ -137,7 +163,7 @@ const Sidebar = () => {
     items: {
       name: string;
       moduleKey?: ModuleKey;
-      icon: typeof LayoutDashboard;
+      icon: SidebarIcon;
       path: string;
       isLocked: boolean;
       activeOnSubpaths?: boolean;
@@ -228,6 +254,15 @@ const Sidebar = () => {
           icon: ArrowLeftRight,
           path: "/dashboard/interStoreTransfer",
           isLocked: !hasApprovedPharmacy,
+        },
+        {
+          name: "Stock Indent",
+          moduleKey: "STOCK_INDENT" as ModuleKey,
+          icon: StockIndentIcon,
+          path: "/dashboard/stockIndent",
+          // Raised by the pharmacies, reviewed at the warehouse — so the
+          // warehouse side unlocks it the same way as Stock Return Receipt.
+          isLocked: isSuppliersUnlockedForWarehouse ? false : !hasApprovedPharmacy,
         },
         {
           name: "Stock Return",

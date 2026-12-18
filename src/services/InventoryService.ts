@@ -20,9 +20,14 @@ import { handleApiError } from "@/utils/errorHandler";
  */
 
 // GET /product/stock-summary -> one row per product for the inventory list.
-export const getProductStockSummary = async (): Promise<ProductStockSummary[]> => {
+// Scoped to the active location, or to `warehouseId` when one is given.
+export const getProductStockSummary = async (
+  warehouseId?: string
+): Promise<ProductStockSummary[]> => {
   try {
-    const res = await api.get<ProductStockSummaryResponse>("product/stock-summary");
+    const res = await api.get<ProductStockSummaryResponse>("product/stock-summary", {
+      headers: warehouseId ? { "X-Warehouse-Id": warehouseId } : undefined,
+    });
     return res.data.data;
   } catch (error) {
     throw handleApiError(error, "Failed to load product stock summary.");

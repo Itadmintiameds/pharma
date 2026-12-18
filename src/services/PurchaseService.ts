@@ -21,6 +21,12 @@ export class PurchaseService {
     return response.data === true;
   }
 
+  /** Stock Indent ids already linked to a purchase (one indent → one purchase). */
+  static async getLinkedStockIndentIds(): Promise<number[]> {
+    const response = await api.get<number[]>('/purchase/linked-stock-indents');
+    return response.data ?? [];
+  }
+
   static async createPurchase(payload: any) {
     try {
       const response = await api.post('/purchase/create', payload);

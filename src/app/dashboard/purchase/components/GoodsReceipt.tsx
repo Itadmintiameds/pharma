@@ -3,14 +3,18 @@
 import React, { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import AddProducts from "./AddProducts";
+import { buildLinesFromStockIndent } from "./stockIndentLines";
 import Input from "@/app/components/common/Input";
 import Dropdown, { DropdownOption } from "@/app/components/common/Dropdown";
 import Image from "next/image";
-import { Plus } from "lucide-react";
+import { CircleCheck, Plus } from "lucide-react";
 import { usePurchaseStore } from "@/store/usePurchaseStore";
+import { usePharmacyStore } from "@/store/pharmacyStore";
 import { getAllSupplier } from "@/services/SupplierService";
 import { PurchaseService } from "@/services/PurchaseService";
+import { getAllStockIndents } from "@/services/StockIndentService";
 import { SupplierData } from "@/types/SupplierData";
+import type { StockIndent } from "@/types/StockIndentData";
 import toast from "react-hot-toast";
 
 interface GoodsReceiptProps {
@@ -31,10 +35,81 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
     invoiceDate: storeInvoiceDate,
     invoiceAmount: storeInvoiceAmount,
     paymentType: storePaymentType,
-    creditDays: storeCreditDays
+    creditDays: storeCreditDays,
+    stockIndentId: storeStockIndentId,
   } = usePurchaseStore();
+  const pharmacies = usePharmacyStore((s) => s.pharmacies);
+
+  // Stock Indent (optional) — picking one fills the destination pharmacy.
+  const [stockIndents, setStockIndents] = useState<StockIndent[]>([]);
+  const [linkedStockIndentIds, setLinkedStockIndentIds] = useState<Set<number>>(new Set());
+  const [isLoadingStockIndents, setIsLoadingStockIndents] = useState(false);
+  const [selectedStockIndentId, setSelectedStockIndentId] = useState<number | null>(
+    storeStockIndentId ?? null
+  );
+
+  useEffect(() => {
+    let active = true;
+    const fetchStockIndents = async () => {
+      try {
+        setIsLoadingStockIndents(true);
+        const [data, linkedIds] = await Promise.all([
+          getAllStockIndents(),
+          // A failure here shouldn't hide every indent — the backend still
+          // refuses an already-linked one on create.
+          PurchaseService.getLinkedStockIndentIds().catch(() => [] as number[]),
+        ]);
+        if (active) {
+          setStockIndents(data);
+          setLinkedStockIndentIds(new Set(linkedIds));
+        }
+      } catch (error) {
+        console.error("Failed to load stock indents:", error);
+      } finally {
+        if (active) setIsLoadingStockIndents(false);
+      }
+    };
+    fetchStockIndents();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const pharmacyNameOf = (pharmacyId?: string) =>
+    pharmacies.find((p) => p.pharmacyId === pharmacyId)?.pharmacyName ?? "";
+
+  // Only indents that still have quantities pending and no purchase yet —
+  // completed/closed or already-linked ones can't be fulfilled by this one.
+  const stockIndentOptions: DropdownOption[] = stockIndents
+    .filter((si) => {
+      const status = si.stockIndentStatus?.toUpperCase();
+      return (
+        si.stockIndentId != null &&
+        !linkedStockIndentIds.has(si.stockIndentId) &&
+        status !== "COMPLETED" &&
+        status !== "CLOSED"
+      );
+    })
+    .map((si) => {
+      const indentNo = si.stockIndentNo || `SI${si.stockIndentId}`;
+      const pharmacyName = pharmacyNameOf(si.fromPharmacyId);
+      return {
+        label: pharmacyName ? `${indentNo} – ${pharmacyName}` : indentNo,
+        value: si.stockIndentId as number,
+      };
+    });
+
+  const selectedStockIndent = stockIndents.find(
+    (si) => si.stockIndentId === selectedStockIndentId
+  );
+  const destinationPharmacyName = selectedStockIndent
+    ? pharmacyNameOf(selectedStockIndent.fromPharmacyId) || selectedStockIndent.fromPharmacyId || ""
+    : "";
 
   const [showAddProducts, setShowAddProducts] = useState(false);
+  // Open the next screen on the Invoice Summary (Stock Indent lines prefilled).
+  const [openOnSummary, setOpenOnSummary] = useState(false);
+  const [isBuildingLines, setIsBuildingLines] = useState(false);
   const [supplierName, setSupplierName] = useState(storeSupplierName || "");
   const [invoiceNo, setInvoiceNo] = useState(storeInvoiceNo || "");
   const [invoiceDate, setInvoiceDate] = useState(storeInvoiceDate || "");
@@ -274,7 +349,12 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
       setIsVerifying(false);
     }
 
+    // Read before the header below overwrites the store's stockIndentId.
+    const previous = usePurchaseStore.getState();
+
     setPurchaseHeader({
+      stockIndentId: selectedStockIndentId,
+      destinationPharmacyId: selectedStockIndent?.fromPharmacyId ?? "",
       supplierId: finalSupplierId!,
       supplierName: finalSupplierName,
       invoiceNo,
@@ -283,7 +363,59 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
       paymentType,
       creditDays: creditDays ? Number(creditDays) : 0,
     });
-    setShowAddProducts(true);
+
+    if (!selectedStockIndent) {
+      setOpenOnSummary(false);
+      setShowAddProducts(true);
+      return;
+    }
+
+    // Linked to a Stock Indent: the invoice lines are the indent's requested
+    // products, so the user goes straight to the Invoice Summary. Lines are
+    // rebuilt only when there are none yet or the indent changed — stepping
+    // back and forward again keeps any edits made to them.
+    const needsLines =
+      previous.purchaseDetails.length === 0 ||
+      previous.stockIndentId !== selectedStockIndentId;
+
+    if (!needsLines) {
+      setOpenOnSummary(true);
+      setShowAddProducts(true);
+      return;
+    }
+
+    try {
+      setIsBuildingLines(true);
+      const { lines, skipped } = await buildLinesFromStockIndent(selectedStockIndent);
+
+      setPurchaseHeader({
+        purchaseDetails: lines,
+        totalGrossAmount: lines.reduce((s, l) => s + l.grossAmount, 0),
+        totalDiscount: 0,
+        totalGst: lines.reduce((s, l) => s + l.gst, 0),
+        totalNetAmount: lines.reduce((s, l) => s + l.netAmount, 0),
+      });
+
+      if (skipped.length) {
+        // Not every product could be priced from a batch — open the item list
+        // instead, so the missing ones can be added by hand.
+        toast.error(
+          `Add these manually: ${skipped
+            .map((s) => `${s.productName} (${s.reason})`)
+            .join(", ")}`,
+          { duration: 6000 }
+        );
+        setOpenOnSummary(false);
+      } else {
+        setOpenOnSummary(lines.length > 0);
+      }
+      setShowAddProducts(true);
+    } catch (error) {
+      console.error("Failed to load stock indent products:", error);
+      toast.error("Could not load the Stock Indent's products. Please try again.");
+    } finally {
+      setIsBuildingLines(false);
+    }
   };
 
   if (showAddProducts) {
@@ -293,6 +425,7 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
       <AddProducts
         onClose={onClose}
         onBack={() => setShowAddProducts(false)}
+        initialView={openOnSummary ? "summary" : "search"}
       />
     );
   }
@@ -320,8 +453,50 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
           </div>
         </div>
 
-        <div className="min-h-[180px] bg-white p-4 border border-pneutral-100 rounded-xl">
-          <div className="grid grid-cols-3 gap-4 items-start">
+        <div className="bg-white p-4 border border-pneutral-100 rounded-xl flex flex-col gap-4">
+          {/* Stock Indent row — Figma 5294:45406 (none picked) / 5294:45762 (picked). */}
+          <div className="flex flex-col md:flex-row gap-md items-start">
+            <div className={`w-full ${selectedStockIndent ? "md:w-75" : "md:w-115"}`}>
+              <Dropdown
+                label="Stock Indent ID (Optional)"
+                placeholder="Select Stock Indent ID"
+                options={stockIndentOptions}
+                value={selectedStockIndentId ?? ""}
+                isLoading={isLoadingStockIndents}
+                clearable
+                onChange={(val) =>
+                  setSelectedStockIndentId(val === "" || val == null ? null : Number(val))
+                }
+              />
+            </div>
+
+            {selectedStockIndent && (
+              <div className="w-full md:w-75">
+                <Input
+                  label="Destination Pharmacy"
+                  name="destinationPharmacy"
+                  id="destinationPharmacy"
+                  value={destinationPharmacyName}
+                  readOnly
+                  required
+                  rightIcon={
+                    <CircleCheck
+                      aria-hidden
+                      className="size-5 fill-success-700 text-white"
+                    />
+                  }
+                />
+              </div>
+            )}
+          </div>
+
+          <p className="text-p2 font-normal text-pneutral-700">
+            {selectedStockIndent
+              ? "One Stock Indent can be linked to only one Purchase. Selecting a Stock Indent fills the destination pharmacy."
+              : "Only Stock Indents with pending quantities and no completed Purchase are listed."}
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 items-start">
             <Dropdown
               label="Supplier Name"
               placeholder="Select Supplier"
@@ -343,6 +518,8 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
                     // Supplier page and back — this step's fields aren't
                     // otherwise saved to the store until "Next" is clicked.
                     setPurchaseHeader({
+                      stockIndentId: selectedStockIndentId,
+                      destinationPharmacyId: selectedStockIndent?.fromPharmacyId ?? "",
                       supplierId: selectedSupplierId,
                       supplierName,
                       invoiceNo,
@@ -424,7 +601,7 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
             </span>
           </div>
 
-          <div className="grid grid-cols-[1fr_1fr_400px] gap-4 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
             {" "}
             <label
               className={`h-12 flex items-center justify-center gap-2 rounded-lg cursor-pointer transition-all border-2
@@ -515,9 +692,9 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
             className="w-27 h-9 text-label-l3 font-medium rounded-lg text-pneutral-50 bg-primary-800 disabled:opacity-50"
             onClick={handleNext}
             // A known duplicate is refused here rather than one screen later.
-            disabled={isLoadingSuppliers || isCheckingInvoiceNo || isDuplicate}
+            disabled={isLoadingSuppliers || isCheckingInvoiceNo || isDuplicate || isBuildingLines}
           >
-            {isCheckingInvoiceNo ? "Checking..." : "Next"}
+            {isCheckingInvoiceNo ? "Checking..." : isBuildingLines ? "Loading..." : "Next"}
           </button>
         </div>
       </div>
