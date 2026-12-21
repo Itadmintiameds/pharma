@@ -25,15 +25,37 @@ import { handleApiError } from "@/utils/errorHandler";
 
 // GET /product/stock-summary -> one page of the inventory list, filtered on
 // the server. count in the response is the total across all pages.
+// Scoped to the active location, or to `warehouseId` when one is given.
 export const getProductStockSummaryPage = async (
-  params: ProductStockSummaryParams
+  params: ProductStockSummaryParams,
+  warehouseId?: string
 ): Promise<ProductStockSummaryResponse> => {
   try {
-    const res = await api.get<ProductStockSummaryResponse>("product/stock-summary", { params });
+    const res = await api.get<ProductStockSummaryResponse>("product/stock-summary", {
+      params,
+      headers: warehouseId ? { "X-Warehouse-Id": warehouseId } : undefined,
+    });
     return res.data;
   } catch (error) {
     throw handleApiError(error, "Failed to load product stock summary.");
   }
+};
+
+// Every row of /product/stock-summary (all pages), for callers that look up
+// products in the full list. Scoped to the active location, or to
+// `warehouseId` when one is given.
+export const getProductStockSummary = async (
+  warehouseId?: string
+): Promise<ProductStockSummary[]> => {
+  const size = 100;
+  const first = await getProductStockSummaryPage({ page: 0, size }, warehouseId);
+  const rows = [...(first.data ?? [])];
+  const totalPages = first.totalPages ?? 1;
+  for (let page = 1; page < totalPages; page++) {
+    const next = await getProductStockSummaryPage({ page, size }, warehouseId);
+    rows.push(...(next.data ?? []));
+  }
+  return rows;
 };
 
 // Out-of-stock product count for the dashboard cards: a one-row page of the

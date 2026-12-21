@@ -29,8 +29,11 @@ interface TableWithoutGridProps<T> {
     data: T[];
     /** Stable unique key per row (index provided for data with duplicate values). */
     rowKey: (row: T, index: number) => string;
-    /** Column-header band style: purple top header or muted grey sub-header. */
-    headerVariant?: "primary" | "muted";
+    /**
+     * Column-header band style: purple top header, muted grey sub-header, or a
+     * light lavender band (dark text) for list pages inside a white card.
+     */
+    headerVariant?: "primary" | "muted" | "light";
     /** Render content shown under a row when expanded. Presence enables the expand chevron. */
     renderExpanded?: (row: T) => React.ReactNode;
     /** Outer container: "card" (rounded-xl border), "box" (rounded-lg border), or "none". */
@@ -86,7 +89,9 @@ export default function TableWithoutGrid<T>({
     const headerClass =
         headerVariant === "primary"
             ? "h-18 bg-secondary-600 text-pneutral-50"
-            : "border-b border-pneutral-100 bg-pneutral-50 py-4 text-pneutral-900";
+            : headerVariant === "light"
+                ? "bg-secondary-50 py-4 text-pneutral-900"
+                : "border-b border-pneutral-100 bg-pneutral-50 py-4 text-pneutral-900";
 
     const cellClass = (col: TableColumn<T>) =>
         `${col.width ?? "min-w-0 flex-1"} px-2 ${col.align === "center" ? "text-center" : ""

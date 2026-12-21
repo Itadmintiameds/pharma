@@ -28,6 +28,7 @@ export type ModuleKey =
   | "WAREHOUSE_DISTRIBUTION"
   | "WAREHOUSE_RECEIPT"
   | "INTER_STORE_TRANSFER"
+  | "STOCK_INDENT"
   | "WAREHOUSE_STOCK_RETURN"
   | "STOCK_RETURN_RECEIPT"
   | "STOCK_ADJUSTMENT"
@@ -95,6 +96,12 @@ export const MODULE_ROUTES: ModuleRoute[] = [
     featureKey: "INTER_STORE_TRANSFER",
     path: "/dashboard/interStoreTransfer",
     label: "Inter Store Transfer",
+  },
+  {
+    moduleKey: "STOCK_INDENT",
+    featureKey: "STOCK_INDENT",
+    path: "/dashboard/stockIndent",
+    label: "Stock Indent",
   },
   {
     moduleKey: "WAREHOUSE_STOCK_RETURN",
@@ -323,6 +330,7 @@ export const availableModuleKeys = (
         "PURCHASE",
         "PURCHASE_RETURN",
         "STOCK_RETURN_RECEIPT",
+        "STOCK_INDENT",
         "STOCK_ADJUSTMENT",
         "SUPPLIER_MASTER",
         "SUPPLIER_PAYMENT",
@@ -355,6 +363,7 @@ export const availableModuleKeys = (
       keys.push(
         "WAREHOUSE_RECEIPT",
         "INTER_STORE_TRANSFER",
+        "STOCK_INDENT",
         "WAREHOUSE_STOCK_RETURN"
       );
     } else if (centralized === false) {
@@ -366,14 +375,15 @@ export const availableModuleKeys = (
   if (isWarehouseManager) {
     const keys: ModuleKey[] = ["PRODUCTS"];
     // Purchase (and the suppliers it buys from) belongs to the warehouse only
-    // while inventory is centralized. Stock returns from the pharmacies are
-    // received here, at the warehouse.
+    // while inventory is centralized. Stock returns and stock indents from the
+    // pharmacies are received here, at the warehouse.
     if (centralized === true)
       keys.push(
         "WAREHOUSE_DISTRIBUTION",
         "PURCHASE",
         "PURCHASE_RETURN",
         "STOCK_RETURN_RECEIPT",
+        "STOCK_INDENT",
         "STOCK_ADJUSTMENT",
         "SUPPLIER_MASTER",
         "SUPPLIER_PAYMENT"
@@ -394,6 +404,7 @@ export const availableModuleKeys = (
     keys.push(
       "WAREHOUSE_RECEIPT",
       "INTER_STORE_TRANSFER",
+      "STOCK_INDENT",
       "WAREHOUSE_STOCK_RETURN"
     );
   } else if (centralized === false) {
@@ -414,6 +425,7 @@ const ORGANIZATION_DEPENDENT_MODULES = new Set<ModuleKey>([
   "WAREHOUSE_DISTRIBUTION",
   "WAREHOUSE_RECEIPT",
   "INTER_STORE_TRANSFER",
+  "STOCK_INDENT",
   "WAREHOUSE_STOCK_RETURN",
   "STOCK_RETURN_RECEIPT",
   "SUPPLIER_MASTER",

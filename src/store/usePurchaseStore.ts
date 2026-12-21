@@ -36,6 +36,10 @@ export interface PurchaseDetail {
 
 interface PurchaseState {
   pharmacyId: string;
+  /** Optional Stock Indent this purchase fulfils (one indent → one purchase). */
+  stockIndentId: number | null;
+  /** The pharmacy that raised the linked Stock Indent; "" when none is linked. */
+  destinationPharmacyId: string;
   supplierId: number | null;
   supplierName: string;
   grnNo: string;
@@ -73,6 +77,8 @@ interface PurchaseState {
 
 const initialState = {
   pharmacyId: "",
+  stockIndentId: null,
+  destinationPharmacyId: "",
   supplierId: null,
   supplierName: "",
   grnNo: "",

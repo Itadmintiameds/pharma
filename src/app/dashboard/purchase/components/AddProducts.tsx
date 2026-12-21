@@ -175,6 +175,11 @@ interface AddProductsProps {
   onClose?: () => void;
   /** Returns to the supplier details this invoice is being built against. */
   onBack?: () => void;
+  /**
+   * Where the screen opens. A Goods Receipt linked to a Stock Indent arrives
+   * with its lines already built, so it opens straight on the Invoice Summary.
+   */
+  initialView?: 'search' | 'summary';
 }
 
 /** The wizard's three steps, in order. */
@@ -199,14 +204,14 @@ const editableTabs = (line: OnboardedLine | null): string[] => {
   return line.packagingCreated ? TABS.slice(1) : TABS.slice(2);
 };
 
-const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack }) => {
+const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack, initialView = 'search' }) => {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState("Product Details");
   const [selectedCategory, setSelectedCategory] = useState(1);
   const [selectedSubCategory, setSelectedSubCategory] = useState(5); // 5: Consumable, 6: Non-Consumable
   // Set while confirming a category switch that would discard entered data.
   const [pendingSelection, setPendingSelection] = useState<PendingSelection | null>(null);
-  const [viewState, setViewState] = useState<'search' | 'add' | 'addStock' | 'summary'>('search');
+  const [viewState, setViewState] = useState<'search' | 'add' | 'addStock' | 'summary'>(initialView);
   const [stockTarget, setStockTarget] = useState<ProductStockRow | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
@@ -899,6 +904,9 @@ const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack }) => {
 
       const payload = {
         pharmacyId: selectedPharmacy?.pharmacyId || "",
+        // Optional; the backend derives destinationPharmacyId from the indent.
+        stockIndentId: storeState.stockIndentId ?? null,
+        destinationPharmacyId: storeState.destinationPharmacyId || null,
         supplierId: storeState.supplierId,
         supplierName: storeState.supplierName || "Default Supplier",
         // grnNo is intentionally omitted — the backend generates it.
