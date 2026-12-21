@@ -6,15 +6,14 @@ import Input from '@/app/components/common/Input'
 import Dropdown from '@/app/components/common/Dropdown'
 import DataTable from '@/app/components/common/table/DataTable'
 import { getAllSupplier } from '@/services/SupplierService'
-import { getAllPurchases } from '@/services/PurchaseServiceNew'
-import { getAllPurchaseReturn } from '@/services/PurchaseReturnService'
+import { getPurchasePage } from '@/services/PurchaseServiceNew'
 import type { SupplierData } from '@/types/SupplierData'
 import type { PurchaseData } from '@/types/PurchaseData'
 import { formatDate } from '@/utils/formatDate'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
-  buildReturnedAmountByPurchase,
-  buildReturnedByPurchase,
   deriveReturnStatus,
+  returnedLinesFromApi,
   type ReturnedQuantities,
   type ReturnStatus,
 } from '@/utils/purchaseReturnTotals'
@@ -223,6 +222,14 @@ const RETURN_STATUS_OPTIONS = [
 /** Invoices per page in the picker. */
 const INVOICE_PAGE_SIZE = 5
 
+/** One page of the picker as loaded, tagged with the request it answers. */
+interface LoadedInvoicePage {
+  key: string
+  rows: InvoiceRow[]
+  total: number
+  error: string
+}
+
 const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
   const [search, setSearch] = useState('')
   const [supplierId, setSupplierId] = useState<string | number>('')
@@ -231,10 +238,10 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [suppliers, setSuppliers] = useState<SupplierData[]>([])
-  const [invoices, setInvoices] = useState<InvoiceRow[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState('')
+  const [loaded, setLoaded] = useState<LoadedInvoicePage | null>(null)
+  // The row itself, not just its id: the picked invoice must survive a move to
+  // another page, which replaces the loaded rows.
+  const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRow | undefined>()
   const [step, setStep] = useState<1 | 2>(1)
   const [page, setPage] = useState(1)
 
@@ -244,41 +251,108 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
       .catch((err) => console.error('Failed to fetch suppliers for the filter row:', err))
   }, [])
 
+  // Search goes to the server once typing pauses; a new search starts at page 1.
+  const debouncedSearch = useDebouncedValue(search.trim())
+  const [appliedSearch, setAppliedSearch] = useState('')
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch)
+    setPage(1)
+  }
+
+  // Back to page 1 whenever a filter changes: a narrowed list may no longer
+  // have the page that was open.
+  const withPageReset =
+    <T,>(setter: (value: T) => void) =>
+    (value: T) => {
+      setter(value)
+      setPage(1)
+    }
+
+  const numericSupplierId = supplierId === '' ? null : Number(supplierId)
+  const requestKey = JSON.stringify([
+    page,
+    appliedSearch,
+    numericSupplierId,
+    paymentType,
+    returnStatus,
+    dateFrom,
+    dateTo,
+  ])
+  // Loading until the page for the current page + filters has come back.
+  const isLoading = loaded?.key !== requestKey
+
+  // One page at a time, filtered on the server. Each row carries what has
+  // already been returned on it per product + batch (returnedLines), which is
+  // what the RETURN STATUS column and step 2's "previously returned" figures
+  // are built from; the return status filter is applied by the backend with the
+  // same rule (PurchaseServiceImpl.returnStatusPredicate).
   useEffect(() => {
     let active = true
 
-    // The returns are needed alongside the purchases: they are what the RETURN
-    // STATUS column and step 2's "previously returned" figures are built from.
-    Promise.all([getAllPurchases(), getAllPurchaseReturn()])
-      .then(([purchases, returns]) => {
+    getPurchasePage({
+      page: page - 1,
+      size: INVOICE_PAGE_SIZE,
+      search: appliedSearch,
+      supplierId:
+        numericSupplierId !== null && Number.isFinite(numericSupplierId)
+          ? numericSupplierId
+          : null,
+      paymentType: paymentType === '' ? undefined : String(paymentType),
+      returnStatus: returnStatus === '' ? undefined : String(returnStatus),
+      fromDate: dateFrom || undefined,
+      toDate: dateTo || undefined,
+    })
+      .then((result) => {
         if (!active) return
-        const returnedByPurchase = buildReturnedByPurchase(returns)
-        const returnedAmountByPurchase = buildReturnedAmountByPurchase(returns)
-        setInvoices(
-          purchases.map((purchase) =>
-            buildInvoiceRow(
-              purchase,
-              returnedByPurchase.get(purchase.purchaseId ?? -1),
-              returnedAmountByPurchase.get(purchase.purchaseId ?? -1)
-            )
-          )
-        )
-        setLoadError('')
+        const purchases = result?.content ?? []
+        const total = result?.totalElements ?? 0
+
+        // A refetch can shrink the result past the current page; go to the last one.
+        if (purchases.length === 0 && total > 0 && page > 1) {
+          setPage(Math.max(1, result?.totalPages ?? 1))
+          return
+        }
+
+        setLoaded({
+          key: requestKey,
+          rows: purchases.map((purchase) =>
+            buildInvoiceRow(purchase, returnedLinesFromApi(purchase.returnedLines))
+          ),
+          total,
+          error: '',
+        })
       })
       .catch((err) => {
         if (!active) return
         console.error('Failed to fetch purchase invoices:', err)
-        setLoadError(err?.message || 'Failed to fetch purchase invoices.')
-        setInvoices([])
-      })
-      .finally(() => {
-        if (active) setIsLoading(false)
+        setLoaded({
+          key: requestKey,
+          rows: [],
+          total: 0,
+          error: err?.message || 'Failed to fetch purchase invoices.',
+        })
       })
 
     return () => {
       active = false
     }
-  }, [])
+  }, [
+    requestKey,
+    page,
+    appliedSearch,
+    numericSupplierId,
+    paymentType,
+    returnStatus,
+    dateFrom,
+    dateTo,
+  ])
+
+  const invoices = loaded?.rows ?? []
+  const totalInvoices = loaded?.total ?? 0
+  const loadError = loaded?.error ?? ''
+  const selectedInvoiceId = selectedInvoice?.id ?? ''
+  const selectInvoice = (id: string) =>
+    setSelectedInvoice(invoices.find((invoice) => invoice.id === id))
 
   const supplierOptions = useMemo(
     () =>
@@ -288,42 +362,6 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
       })),
     [suppliers]
   )
-
-  // The endpoint takes no query parameters, so the filter row is applied here
-  // over the full list of purchases it returns.
-  const filteredInvoices = useMemo(() => {
-    const query = search.trim().toLowerCase()
-
-    return invoices.filter((invoice) => {
-      if (
-        query &&
-        ![invoice.invoiceNo, invoice.grnNo, invoice.supplier].some((field) =>
-          field.toLowerCase().includes(query)
-        )
-      ) {
-        return false
-      }
-      if (supplierId !== '' && invoice.supplierId !== Number(supplierId)) return false
-      if (paymentType !== '' && invoice.paymentType !== paymentType) return false
-      if (returnStatus !== '' && invoice.returnStatus !== returnStatus) return false
-      if (dateFrom && invoice.invoiceDateIso && invoice.invoiceDateIso < dateFrom) return false
-      if (dateTo && invoice.invoiceDateIso && invoice.invoiceDateIso > dateTo) return false
-      return true
-    })
-  }, [invoices, search, supplierId, paymentType, returnStatus, dateFrom, dateTo])
-
-  // Back to page 1 whenever the filters change: a narrowed list may no longer
-  // have the page that was open.
-  useEffect(() => {
-    setPage(1)
-  }, [search, supplierId, paymentType, returnStatus, dateFrom, dateTo])
-
-  const pageInvoices = filteredInvoices.slice(
-    (page - 1) * INVOICE_PAGE_SIZE,
-    page * INVOICE_PAGE_SIZE
-  )
-
-  const selectedInvoice = invoices.find((invoice) => invoice.id === selectedInvoiceId)
 
   if (step === 2) {
     return (
@@ -356,7 +394,7 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
         <Dropdown
           options={supplierOptions}
           value={supplierId}
-          onChange={setSupplierId}
+          onChange={withPageReset(setSupplierId)}
           placeholder="All Suppliers"
           clearable
           className="w-full sm:w-42.5"
@@ -365,7 +403,7 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
         <Dropdown
           options={PAYMENT_TYPE_OPTIONS}
           value={paymentType}
-          onChange={setPaymentType}
+          onChange={withPageReset(setPaymentType)}
           placeholder="All Payment Types"
           clearable
           className="w-full sm:w-50"
@@ -374,7 +412,7 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
         <Dropdown
           options={RETURN_STATUS_OPTIONS}
           value={returnStatus}
-          onChange={setReturnStatus}
+          onChange={withPageReset(setReturnStatus)}
           placeholder="All Return Statuses"
           clearable
           className="w-full sm:w-47.5"
@@ -389,7 +427,7 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
             type="date"
             value={dateFrom}
             max={dateTo || undefined}
-            onChange={(e) => setDateFrom(e.target.value)}
+            onChange={(e) => withPageReset(setDateFrom)(e.target.value)}
             aria-label="Invoice date from"
             className="w-full min-w-0 flex-1 bg-transparent text-label-l4 font-regular text-pneutral-900 outline-none"
           />
@@ -398,7 +436,7 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
             type="date"
             value={dateTo}
             min={dateFrom || undefined}
-            onChange={(e) => setDateTo(e.target.value)}
+            onChange={(e) => withPageReset(setDateTo)(e.target.value)}
             aria-label="Invoice date to"
             className="w-full min-w-0 flex-1 bg-transparent text-label-l4 font-regular text-pneutral-900 outline-none"
           />
@@ -407,12 +445,12 @@ const AddPurchaseReturn = ({ onClose }: AddPurchaseReturnProps) => {
 
       <div className="flex w-full flex-col gap-md rounded-lg border border-pneutral-200 bg-white p-md shadow-[0px_0px_12px_4px_#c0c1be33,-4px_-4px_12px_0px_#d5d5d433,4px_4px_12px_-2px_#d5d5d433]">
         <DataTable
-          columns={buildInvoiceColumns(selectedInvoiceId, setSelectedInvoiceId)}
-          data={pageInvoices}
+          columns={buildInvoiceColumns(selectedInvoiceId, selectInvoice)}
+          data={invoices}
           pagination={{
             page,
             pageSize: INVOICE_PAGE_SIZE,
-            totalItems: filteredInvoices.length,
+            totalItems: totalInvoices,
             onPageChange: setPage,
           }}
           emptyState={

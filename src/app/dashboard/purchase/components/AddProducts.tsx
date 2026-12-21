@@ -15,10 +15,10 @@ import AddStockToProduct from "./AddStockToProduct";
 import DataTable from "@/app/components/common/table/DataTable";
 import { ColumnDef } from "@tanstack/react-table";
 import { ProductService } from "@/services/ProductService";
-import { getOrganizationProductStockSummary } from "@/services/InventoryService";
+import { getOrganizationProductStockSummaryPage } from "@/services/InventoryService";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import {
   formatShelfLife,
-  matchesProductQuery,
   toProductStockRow,
   type ProductStockRow,
 } from "@/utils/productStock";
@@ -36,6 +36,11 @@ import { usePurchaseStore, type PurchaseDetail } from "@/store/usePurchaseStore"
 import { calculatePurchaseTotals } from "@/utils/purchaseTotals";
 import axios from "axios";
 import toast from "react-hot-toast";
+
+// The product search dropdown loads this many products per request, and asks
+// for the next set once scrolled to within this many pixels of the bottom.
+const PRODUCT_PAGE_SIZE = 10;
+const PRODUCT_SCROLL_THRESHOLD_PX = 40;
 
 // Onboarding errors come back as a plain-string body (e.g. the duplicate-product
 // message), so read the response body before falling back to the axios message.
@@ -215,8 +220,17 @@ const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack, initialView 
   const [stockTarget, setStockTarget] = useState<ProductStockRow | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
+  // The search dropdown's rows: the pages of the product master loaded so far
+  // for the current search, PRODUCT_PAGE_SIZE at a time (more load on scroll).
   const [productRows, setProductRows] = useState<ProductStockRow[]>([]);
-  const [isLoadingProducts, setIsLoadingProducts] = useState(true);
+  const [productTotal, setProductTotal] = useState(0);
+  const [productPage, setProductPage] = useState(0);
+  // The search whose first page has landed; until it matches the current
+  // search, the dropdown shows "Loading products…".
+  const [settledProductQuery, setSettledProductQuery] = useState<string | null>(null);
+  const [isLoadingMoreProducts, setIsLoadingMoreProducts] = useState(false);
+  // Bumped per new search so a slow, stale response can't overwrite a newer one.
+  const productRequestRef = useRef(0);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Bumped to remount the three step forms with blank state.
@@ -443,35 +457,88 @@ const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack, initialView 
     },
   ], [handleEditLine]);
 
-  // Product master, loaded once; the search dropdown filters it client-side.
-  useEffect(() => {
-    let active = true;
+  // The search is sent to the server once typing pauses.
+  const debouncedProductQuery = useDebouncedValue(searchQuery.trim());
+  const isLoadingProducts = settledProductQuery !== debouncedProductQuery;
 
-    const load = async () => {
-      setIsLoadingProducts(true);
-      try {
-        const products = await getOrganizationProductStockSummary();
-        if (active) setProductRows(products.map(toProductStockRow));
-      } catch (err) {
+  // First page of the product master for the current search, fetched whenever
+  // the dropdown opens or the (debounced) search changes. Searched on the server
+  // by product name, brand name or product id; highest stock first.
+  useEffect(() => {
+    if (!showDropdown) return;
+
+    const requestId = ++productRequestRef.current;
+
+    getOrganizationProductStockSummaryPage({
+      page: 0,
+      size: PRODUCT_PAGE_SIZE,
+      search: debouncedProductQuery,
+    })
+      .then((res) => {
+        if (requestId !== productRequestRef.current) return;
+        setProductRows((res.data ?? []).map(toProductStockRow));
+        setProductTotal(res.count ?? 0);
+        setProductPage(0);
+      })
+      .catch((err) => {
+        if (requestId !== productRequestRef.current) return;
         // The dropdown falls back to "No matching products".
         console.error("Failed to load products:", err);
-      } finally {
-        if (active) setIsLoadingProducts(false);
-      }
-    };
+        setProductRows([]);
+        setProductTotal(0);
+      })
+      .finally(() => {
+        if (requestId === productRequestRef.current) {
+          setSettledProductQuery(debouncedProductQuery);
+        }
+      });
+  }, [showDropdown, debouncedProductQuery]);
 
-    load();
+  // Next page for the same search, appended below the rows already shown.
+  const loadMoreProducts = useCallback(() => {
+    if (isLoadingProducts || isLoadingMoreProducts || productRows.length >= productTotal) return;
 
-    return () => {
-      active = false;
-    };
-  }, []);
+    const requestId = productRequestRef.current;
+    const nextPage = productPage + 1;
+    setIsLoadingMoreProducts(true);
 
-  // Dropdown follows what is being typed.
-  const dropdownRows = useMemo(
-    () => productRows.filter((row) => matchesProductQuery(row, searchQuery)).slice(0, 6),
-    [productRows, searchQuery]
-  );
+    getOrganizationProductStockSummaryPage({
+      page: nextPage,
+      size: PRODUCT_PAGE_SIZE,
+      search: debouncedProductQuery,
+    })
+      .then((res) => {
+        // A new search started meanwhile — its first page replaces these rows.
+        if (requestId !== productRequestRef.current) return;
+        const next = (res.data ?? []).map(toProductStockRow);
+        setProductRows((prev) => {
+          const seen = new Set(prev.map((row) => row.productId));
+          return [...prev, ...next.filter((row) => !seen.has(row.productId))];
+        });
+        setProductTotal(res.count ?? 0);
+        setProductPage(nextPage);
+      })
+      .catch((err) => console.error("Failed to load more products:", err))
+      .finally(() => setIsLoadingMoreProducts(false));
+  }, [
+    isLoadingProducts,
+    isLoadingMoreProducts,
+    productRows.length,
+    productTotal,
+    productPage,
+    debouncedProductQuery,
+  ]);
+
+  // Scrolling near the bottom of the dropdown loads the next set of products.
+  const handleProductListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - PRODUCT_SCROLL_THRESHOLD_PX) {
+      loadMoreProducts();
+    }
+  };
+
+  const dropdownRows = productRows;
+  const hasMoreProducts = productRows.length < productTotal;
 
   /**
    * The steps this wizard run actually shows: all three when onboarding, and
@@ -1076,7 +1143,8 @@ const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack, initialView 
                     <div className="flex-1 border-r border-b border-pneutral-200 p-[16px_8px] flex items-center justify-center">Stock(Units)</div>
                     <div className="flex-1 border-b border-pneutral-200 p-[16px_8px] flex items-center justify-center">Action</div>
                   </div>
-                  {/* Matches from the product master */}
+                  {/* Matches from the product master, PRODUCT_PAGE_SIZE at a
+                      time; scrolling to the bottom loads the next set. */}
                   {isLoadingProducts ? (
                     <div className="flex items-center justify-center h-[68px] text-[14px] text-pneutral-500">
                       Loading products…
@@ -1086,7 +1154,11 @@ const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack, initialView 
                       No matching products
                     </div>
                   ) : (
-                    dropdownRows.map((row) => (
+                    <div
+                      className="max-h-[340px] overflow-y-auto"
+                      onScroll={handleProductListScroll}
+                    >
+                    {dropdownRows.map((row) => (
                       <div key={row.productId} className="flex w-full bg-white text-[14px] font-normal text-pneutral-900 h-[68px] hover:bg-gray-50">
                         <div className="flex-1 border-r border-b border-pneutral-200 p-[16px_8px] flex flex-col items-center justify-center text-center">
                           <span className="font-semibold">{row.productName}</span>
@@ -1103,7 +1175,18 @@ const AddProducts: React.FC<AddProductsProps> = ({ onClose, onBack, initialView 
                           </button>
                         </div>
                       </div>
-                    ))
+                    ))}
+                    {isLoadingMoreProducts && (
+                      <div className="flex items-center justify-center h-[48px] text-[14px] text-pneutral-500">
+                        Loading more products…
+                      </div>
+                    )}
+                    {!isLoadingMoreProducts && !hasMoreProducts && productTotal > PRODUCT_PAGE_SIZE && (
+                      <div className="flex items-center justify-center h-[40px] text-[12px] text-pneutral-500">
+                        All {productTotal} products shown
+                      </div>
+                    )}
+                    </div>
                   )}
                 </div>
               )}

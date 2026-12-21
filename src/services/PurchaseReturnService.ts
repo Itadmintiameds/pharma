@@ -23,8 +23,9 @@ export const getAllPurchaseReturn = async (): Promise<PurchaseReturnData[]> => {
 };
 
 // Purchase return list screen: one page of returns, filtered on the server.
-// The add / edit / view screens keep using getAllPurchaseReturn, because they
-// total what is already returned across every return of a purchase.
+// The edit / edit draft / view screens keep using getAllPurchaseReturn, because
+// they total what is already returned across every return of a purchase. (The
+// add screen's picker gets those totals per row from /purchase/page instead.)
 // GET /purchase-return/page -> PurchaseReturnController#getPurchaseReturnPage
 export const getPurchaseReturnPage = async ({
   page,

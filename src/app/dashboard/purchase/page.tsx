@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import GoodsReceipt from "./components/GoodsReceipt";
 import PurchaseSuccessModal from "@/app/components/common/PurchaseSuccessModal";
@@ -10,7 +10,8 @@ import { ColumnDef } from "@tanstack/react-table";
 import { Eye, Download } from "lucide-react";
 import DataTable from "@/app/components/common/table/DataTable";
 import { PurchaseData } from "@/types/PurchaseData";
-import { getAllPurchases } from "@/services/PurchaseServiceNew";
+import { getPurchasePage } from "@/services/PurchaseServiceNew";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { getSupplierById } from "@/services/SupplierService";
 import type { SupplierData } from "@/types/SupplierData";
 import { getProductDetails } from "@/services/InventoryService";
@@ -298,6 +299,7 @@ const PurchaseContent = () => {
   const [search, setSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [purchases, setPurchases] = useState<PurchaseData[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [invoice, setInvoice] = useState<OpenInvoice | null>(null);
@@ -388,14 +390,44 @@ const PurchaseContent = () => {
     [invoice]
   );
 
-  const fetchPurchases = useCallback(async () => {
+  // Search goes to the server once typing pauses; a new search starts at page 1.
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const [appliedSearch, setAppliedSearch] = useState("");
+  if (debouncedSearch !== appliedSearch) {
+    setAppliedSearch(debouncedSearch);
+    setCurrentPage(1);
+  }
+
+  // One page at a time, searched on the server. The backend matches the
+  // visible invoice fields (supplier, invoice/GRN no, payment type, invoice
+  // date) as well as the product name and batch number on each line, so a
+  // product search hits its purchases too.
+  const fetchPurchases = useCallback(async (pageNumber: number, query: string) => {
     try {
       setLoading(true);
       setError(null);
-      const data = await getAllPurchases();
+      const result = await getPurchasePage({
+        page: pageNumber - 1,
+        size: PAGE_SIZE,
+        search: query,
+      });
+      const data = result?.content ?? [];
+      const total = result?.totalElements ?? 0;
 
+      // A refetch can shrink the result past the current page; go to the last one.
+      if (data.length === 0 && total > 0 && pageNumber > 1) {
+        setCurrentPage(Math.max(1, result?.totalPages ?? 1));
+        return;
+      }
+
+      // The list API names the supplier; only a row without one is looked up.
       const uniqueSupplierIds = Array.from(
-        new Set(data.map((purchase) => purchase.supplierId).filter(Boolean))
+        new Set(
+          data
+            .filter((purchase) => !purchase.supplierName)
+            .map((purchase) => purchase.supplierId)
+            .filter(Boolean)
+        )
       );
 
       const supplierEntries = await Promise.all(
@@ -418,49 +450,21 @@ const PurchaseContent = () => {
       }));
 
       setPurchases(enrichedData);
+      setTotalCount(total);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to fetch purchases.");
+      setPurchases([]);
+      setTotalCount(0);
     } finally {
       setLoading(false);
     }
   }, []);
 
-  // Filter the list by the search box. Matches the visible invoice fields
-  // (supplier, invoice/GRN no, payment type, date) as well as the product and
-  // batch numbers on each line, so a product search hits its purchases too.
-  const filteredPurchases = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return purchases;
-
-    return purchases.filter((purchase) => {
-      const fields = [
-        purchase.supplierName,
-        purchase.invoiceNo,
-        purchase.grnNo,
-        purchase.paymentType,
-        formatInvoiceDate(purchase.invoiceDate),
-        ...(purchase.purchaseDetails ?? []).flatMap((line) => [
-          line.productName,
-          line.batchNumber,
-        ]),
-      ];
-
-      return fields.some(
-        (field) => field && String(field).toLowerCase().includes(query)
-      );
-    });
-  }, [purchases, search]);
-
-  const pageData = filteredPurchases.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
-  );
-
-  // Fetch on the list view — on first load and each time we return from the
-  // Add flow — so a just-added purchase shows up.
+  // Fetch on the list view — on first load, on each page / search change, and
+  // each time we return from the Add flow — so a just-added purchase shows up.
   useEffect(() => {
-    if (!showGoodsReceipt) fetchPurchases();
-  }, [showGoodsReceipt, fetchPurchases]);
+    if (!showGoodsReceipt) fetchPurchases(currentPage, appliedSearch);
+  }, [showGoodsReceipt, fetchPurchases, currentPage, appliedSearch]);
 
   // Close the (non-print) invoice view when the URL no longer marks it open,
   // e.g. after clicking "Purchase" in the navbar. The print copy is left alone.
@@ -515,13 +519,9 @@ const PurchaseContent = () => {
                 <SearchInput
                   value={search}
                   onChange={(value) => {
+                    // The page goes back to 1 once the debounced search is
+                    // sent (see appliedSearch above).
                     setSearch(value);
-                    // Searching collapses the result set, so go back to page 1
-                    // — a search run from page 4 would otherwise land on a page
-                    // the narrowed list no longer has. Done here rather than in
-                    // an effect on `search`: the page number is a consequence
-                    // of this event, not state to be synchronised after it.
-                    setCurrentPage(1);
                   }}
                   placeholder="Search product by name, generic, code..."
                   onQRCodeClick={() => {
@@ -562,7 +562,7 @@ const PurchaseContent = () => {
                 <div className="text-p3 font-normal text-danger-600 py-8 text-center">
                   {error}
                 </div>
-              ) : filteredPurchases.length === 0 ? (
+              ) : purchases.length === 0 ? (
                 <div className="flex h-40 items-center justify-center rounded-xl border border-pneutral-200 bg-white text-label-l4 text-pneutral-500 shadow-sm">
                   No records found.
                 </div>
@@ -575,11 +575,11 @@ const PurchaseContent = () => {
                     (currentPage - 1) * PAGE_SIZE,
                     canExport
                   )}
-                  data={pageData}
+                  data={purchases}
                   pagination={{
                     page: currentPage,
                     pageSize: PAGE_SIZE,
-                    totalItems: filteredPurchases.length,
+                    totalItems: totalCount,
                     onPageChange: setCurrentPage,
                   }}
                 />

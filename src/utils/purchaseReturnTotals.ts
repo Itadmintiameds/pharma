@@ -6,7 +6,11 @@
  * against what has gone back to the supplier.
  */
 
-import type { PurchaseData, PurchaseDetailsData } from "@/types/PurchaseData";
+import type {
+    PurchaseData,
+    PurchaseDetailsData,
+    PurchaseReturnedLine,
+} from "@/types/PurchaseData";
 import type { PurchaseReturnData } from "@/types/PurchaseReturnData";
 
 export interface ReturnedQuantities {
@@ -52,6 +56,27 @@ export const buildReturnedByPurchase = (
     });
 
     return byPurchase;
+};
+
+/**
+ * The same per product+batch quantities as buildReturnedByPurchase, for one
+ * purchase, from the returnedLines GET /purchase/page sends with each row (the
+ * backend counts the returns the same way: every one except a deleted draft,
+ * current line revisions only).
+ */
+export const returnedLinesFromApi = (
+    lines: PurchaseReturnedLine[] | undefined
+): Map<string, ReturnedQuantities> => {
+    const byLine = new Map<string, ReturnedQuantities>();
+
+    (lines ?? []).forEach((line) => {
+        byLine.set(returnLineKey(line.productId, line.batchId), {
+            paid: Number(line.returnedQuantity) || 0,
+            free: Number(line.returnedFreeQuantity) || 0,
+        });
+    });
+
+    return byLine;
 };
 
 /**

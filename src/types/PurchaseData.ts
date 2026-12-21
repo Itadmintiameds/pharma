@@ -26,6 +26,42 @@ export interface PurchaseData {
   outstandingAmount?: number | null;
   supplierCreditAmount?: number | null;
   purchaseDetails: PurchaseDetailsData[];
+  /** Sent by GET /purchase/page only: per product + batch, what the returns
+   *  raised against this purchase have already sent back (every return except
+   *  a deleted draft, current line revisions only). */
+  returnedLines?: PurchaseReturnedLine[];
+}
+
+export interface PurchaseReturnedLine {
+  productId: string;
+  batchId: string;
+  returnedQuantity: number;
+  returnedFreeQuantity: number;
+}
+
+// One page of GET /purchase/page (PageResponse.java). page is zero-based.
+// Rows have the same shape as /purchase/allPurchase, plus returnedLines.
+export interface PurchasePage {
+  content: PurchaseData[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+// Query params for GET /purchase/page. Empty values are left out.
+export interface PurchasePageParams {
+  page: number;
+  size: number;
+  search?: string;
+  supplierId?: number | null;
+  /** "Cash" or "Credit". */
+  paymentType?: string;
+  /** "Not Returned", "Partially Returned" or "Fully Returned". */
+  returnStatus?: string;
+  /** yyyy-mm-dd, both days included, on the invoice date. */
+  fromDate?: string;
+  toDate?: string;
 }
 
 export interface PurchaseDetailsData {

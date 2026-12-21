@@ -171,11 +171,19 @@ export interface ProductStockSummaryResponse {
   totalPages: number;
 }
 
-/** /product/stock-summary/organization: every product, not paged. */
-export interface ProductStockSummaryListResponse {
-  data: ProductStockSummary[];
-  count: number;
-  message: string;
+/** One page of /product/stock-summary/organization (the organization's products,
+ *  stock at the current location, highest stock first); same envelope as
+ *  /product/stock-summary. count is the total across all pages. */
+export type OrganizationProductStockSummaryResponse = ProductStockSummaryResponse;
+
+/** Query params of /product/stock-summary/organization. */
+export interface OrganizationProductStockSummaryParams {
+  /** Zero-based. */
+  page: number;
+  /** Max 100. */
+  size: number;
+  /** Product name, brand name or product id. */
+  search?: string;
 }
 
 /** Query params of /product/stock-summary. Every filter is optional. */

@@ -7,10 +7,11 @@ import type {
   ProductDetailsResponse,
   ProductExpiryKpi,
   ProductExpiryKpiResponse,
+  OrganizationProductStockSummaryParams,
+  OrganizationProductStockSummaryResponse,
   ProductStockFilterOptions,
   ProductStockFilterOptionsResponse,
   ProductStockSummary,
-  ProductStockSummaryListResponse,
   ProductStockSummaryParams,
   ProductStockSummaryResponse,
 } from "@/types/ProductData";
@@ -78,13 +79,22 @@ export const getProductStockFilterOptions = async (): Promise<ProductStockFilter
   }
 };
 
-// GET /product/stock-summary/organization -> same rows as /product/stock-summary,
-// not paged, and scoped to the whole organization rather than the active pharmacy/warehouse.
-// Used by the Purchase product search so stock from every location is selectable.
-export const getOrganizationProductStockSummary = async (): Promise<ProductStockSummary[]> => {
+// GET /product/stock-summary/organization -> one page of the organization's
+// products (the whole catalog, not just the active location's), each with the
+// stock held at the active pharmacy/warehouse, highest stock first, searched on
+// the server. Backs the Purchase product dropdown, which loads a page at a time
+// as it scrolls. count in the response is the total across all pages.
+export const getOrganizationProductStockSummaryPage = async ({
+  page,
+  size,
+  search,
+}: OrganizationProductStockSummaryParams): Promise<OrganizationProductStockSummaryResponse> => {
   try {
-    const res = await api.get<ProductStockSummaryListResponse>("product/stock-summary/organization");
-    return res.data.data;
+    const res = await api.get<OrganizationProductStockSummaryResponse>(
+      "product/stock-summary/organization",
+      { params: { page, size, ...(search?.trim() ? { search: search.trim() } : {}) } }
+    );
+    return res.data;
   } catch (error) {
     throw handleApiError(error, "Failed to load product stock summary.");
   }
