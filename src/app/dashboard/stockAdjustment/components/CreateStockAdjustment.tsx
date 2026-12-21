@@ -16,7 +16,7 @@ import {
   ReceivedLimit,
   StockSource,
   fetchReceivedLimit,
-  receivedLimitError,
+  // receivedLimitError,
 } from "./stockAdjustmentLimit";
 import {
   AdjustableBatch,
@@ -289,15 +289,17 @@ const CreateStockAdjustment = ({ initialDraft, onCancel, onReview }: CreateStock
   const actualStock = actualSmallest / perPack;
   // Compared in smallest units: the limit is rounded to 2 decimals of a pack,
   // which would otherwise flag a count of loose units equal to it.
-  const exceedsReceived =
-    receivedLimit !== null &&
-    hasEntry &&
-    actualSmallest > Math.round(receivedLimit.quantity * perPack);
+  // Purchased-quantity cap disabled ("Cannot exceed N <unit> purchased for this batch.")
+  // const exceedsReceived =
+  //   receivedLimit !== null &&
+  //   hasEntry &&
+  //   actualSmallest > Math.round(receivedLimit.quantity * perPack);
+  const exceedsReceived = false;
   const actualStockError = looseTooLarge
     ? `Loose ${selected?.smallestUnit || "units"} must be less than ${perPack}.`
-    : exceedsReceived
-      ? receivedLimitError(receivedLimit, selected?.purchaseUnit ?? "")
-      : "";
+    // : exceedsReceived
+    //   ? receivedLimitError(receivedLimit, selected?.purchaseUnit ?? "")
+    : "";
   const hasActual = hasEntry && !looseTooLarge && !exceedsReceived;
   const remarksRequired = reason === OTHER_REASON;
   const remarksError =
