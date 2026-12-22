@@ -1,7 +1,8 @@
 'use client'
 
 import Image from 'next/image'
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import AllocationWizardLayout from './components/AllocationWizardLayout'
 import CreateAllocation from './components/CreateAllocation'
 import DistributionType from './components/DistributionType'
@@ -563,12 +564,25 @@ const OutlineActionButton = ({
   </button>
 )
 
-const page = () => {
+const WarehouseDistributionPage = () => {
   // CREATE opens the allocation wizard and dispatches the allocation. The
   // stock-movement screen gates its own PRINT/EXPORT controls.
   const { canCreate } = useModulePermissions('WAREHOUSE_DISTRIBUTION')
-  const [view, setView] = useState<View>('list')
-  const [draft, setDraft] = useState<AllocationDraft>(createInitialAllocationDraft())
+  // ?view=create opens Create Allocation at step 1 — e.g. "Allocate Products" on a
+  // Stock Indent, which also passes ?stockIndentNo= to prefill step 3's Stock Indent ID.
+  const searchParams = useSearchParams()
+  const router = useRouter()
+  const openedForCreate = searchParams.get('view') === 'create'
+  const [view, setView] = useState<View>(openedForCreate ? 'wizard' : 'list')
+  const [draft, setDraft] = useState<AllocationDraft>(() => ({
+    ...createInitialAllocationDraft(),
+    stockIndentNo: openedForCreate ? searchParams.get('stockIndentNo') ?? '' : '',
+  }))
+  // The params only open the wizard once; drop them so a refresh or Back to the
+  // list doesn't reopen it.
+  useEffect(() => {
+    if (openedForCreate) router.replace('/dashboard/warehouseDistribution', { scroll: false })
+  }, [openedForCreate, router])
   const [isConfirming, setIsConfirming] = useState(false)
   const [confirmError, setConfirmError] = useState<string | null>(null)
   // Set once Continue is clicked on step 3 without a destination (and, for a
@@ -1168,4 +1182,11 @@ const page = () => {
   )
 }
 
-export default page
+// useSearchParams needs a Suspense boundary (see next/dist/docs use-search-params).
+const Page = () => (
+  <Suspense fallback={null}>
+    <WarehouseDistributionPage />
+  </Suspense>
+)
+
+export default Page

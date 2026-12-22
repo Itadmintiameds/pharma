@@ -6,6 +6,7 @@ import { X } from 'lucide-react'
 import Input from '@/app/components/common/Input'
 import StatusBadge from '@/app/components/common/table/StatusBadge'
 import { ProductService } from '@/services/ProductService'
+import InvoiceProducts from '@/app/dashboard/warehouseDistribution/components/InvoiceProducts'
 import {
   AllocationDraft,
   AllocationDraftLine,
@@ -195,6 +196,11 @@ const AddProducts = ({ draft, onChange, showValidation }: AddProductsProps) => {
 
   const cart = draft.lines
 
+  // An allocation raised against a Stock Indent whose purchase invoice was found
+  // allocates that invoice's products instead of searching the catalog.
+  const isInvoiceMode =
+    !isPharmacyTransfer && draft.stockIndentId != null && Boolean(draft.purchaseInvoiceNo)
+
   const summaryItems = [
     {
       icon: 'summary-calendar',
@@ -203,13 +209,21 @@ const AddProducts = ({ draft, onChange, showValidation }: AddProductsProps) => {
       label: 'Allocation No',
       value: draft.allocationNo || '—',
     },
-    {
-      icon: 'summary-truck',
-      iconWidth: 16,
-      iconHeight: 12,
-      label: 'Distribution Type',
-      value: distributionTypeLabel(draft.distributionMode),
-    },
+    isInvoiceMode
+      ? {
+          icon: 'summary-truck',
+          iconWidth: 16,
+          iconHeight: 12,
+          label: 'Stock Indent ID',
+          value: draft.stockIndentNo || '—',
+        }
+      : {
+          icon: 'summary-truck',
+          iconWidth: 16,
+          iconHeight: 12,
+          label: 'Distribution Type',
+          value: distributionTypeLabel(draft.distributionMode),
+        },
     {
       icon: 'summary-cube',
       iconWidth: 14,
@@ -224,13 +238,21 @@ const AddProducts = ({ draft, onChange, showValidation }: AddProductsProps) => {
       label: 'Destination',
       value: draft.destinationLabel || '—',
     },
-    {
-      icon: 'summary-clipboard',
-      iconWidth: 13,
-      iconHeight: 16,
-      label: 'Reference',
-      value: draft.referenceLabel || 'None',
-    },
+    isInvoiceMode
+      ? {
+          icon: 'summary-clipboard',
+          iconWidth: 13,
+          iconHeight: 16,
+          label: 'Purchase Invoice No.',
+          value: draft.purchaseInvoiceNo,
+        }
+      : {
+          icon: 'summary-clipboard',
+          iconWidth: 13,
+          iconHeight: 16,
+          label: 'Reference',
+          value: draft.referenceLabel || 'None',
+        },
   ]
 
   // Suggestions shown under the search box as the user types — nothing is
@@ -343,6 +365,16 @@ const AddProducts = ({ draft, onChange, showValidation }: AddProductsProps) => {
         ))}
       </div>
 
+      {isInvoiceMode && <InvoiceProducts draft={draft} onChange={onChange} />}
+
+      {isInvoiceMode && cart.length === 0 && showValidation && (
+        <p className="w-full text-p3 font-normal text-warning-500">
+          Enter an issue quantity for at least one product before continuing.
+        </p>
+      )}
+
+      {!isInvoiceMode && (
+      <>
       <div ref={searchBoxRef} className="relative flex w-full flex-col gap-4 rounded-lg border border-pneutral-200 bg-white p-4">
         <p className="text-label-l5 font-medium text-pneutral-900">Search Product</p>
         <Input
@@ -605,6 +637,8 @@ const AddProducts = ({ draft, onChange, showValidation }: AddProductsProps) => {
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
 

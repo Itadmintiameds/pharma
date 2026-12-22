@@ -13,6 +13,7 @@
  */
 export type StockIndentStatus =
   | 'PENDING'
+  | 'PURCHASED'
   | 'PARTIALLY_ALLOCATED'
   | 'COMPLETED'
   | 'CLOSED'
