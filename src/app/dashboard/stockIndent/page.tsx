@@ -10,6 +10,7 @@ import TableWithoutGrid, {
   type TableColumn,
 } from '@/app/components/common/table/TableWithoutGrid'
 import { showToast } from '@/app/components/common/Toast'
+import { useAccess } from '@/app/components/providers/AccessProvider'
 import { getAllStockIndents } from '@/services/StockIndentService'
 import { getUserNames } from '@/services/UserManagementService'
 import type { StockIndent, StockIndentStatus } from '@/types/StockIndentData'
@@ -68,6 +69,7 @@ const EMPTY_FILTERS: Filters = { search: '', fromDate: '', toDate: '', status: '
 const STATUS_OPTIONS: DropdownOption[] = [
   { label: 'All', value: 'all' },
   { label: 'Pending', value: 'PENDING' },
+  { label: 'Purchased', value: 'PURCHASED' },
   { label: 'Partially Allocated', value: 'PARTIALLY_ALLOCATED' },
   { label: 'Completed', value: 'COMPLETED' },
   { label: 'Closed', value: 'CLOSED' },
@@ -293,6 +295,11 @@ type PageView = 'list' | 'create' | 'view'
 const StockIndentPage = () => {
   const [view, setView] = useState<PageView>('list')
   const [viewedRow, setViewedRow] = useState<StockIndentRow | null>(null)
+  // Indents are raised by a pharmacy and fulfilled by the warehouse, so the
+  // warehouse side — a Warehouse Manager, or a Super Admin operating a
+  // warehouse — only views and acts on them, never raises one.
+  const { isWarehouseManager, actingAsWarehouse } = useAccess()
+  const canRaiseIndent = !isWarehouseManager && !actingAsWarehouse
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
   const [page, setPage] = useState(1)
 
@@ -344,7 +351,7 @@ const StockIndentPage = () => {
     [rows, filters]
   )
 
-  if (view === 'create') {
+  if (view === 'create' && canRaiseIndent) {
     return (
       <CreateStockIndent
         onCancel={() => setView('list')}
@@ -382,13 +389,15 @@ const StockIndentPage = () => {
           </p>
         </div>
 
-        <Button
-          type="button"
-          onClick={() => setView('create')}
-          className="min-w-27 shrink-0 bg-primary-800! px-md font-medium! text-pneutral-50! drop-shadow-[-1px_1px_2px_#00000040]"
-        >
-          Raise Stock Indent
-        </Button>
+        {canRaiseIndent && (
+          <Button
+            type="button"
+            onClick={() => setView('create')}
+            className="min-w-27 shrink-0 bg-primary-800! px-md font-medium! text-pneutral-50! drop-shadow-[-1px_1px_2px_#00000040]"
+          >
+            Raise Stock Indent
+          </Button>
+        )}
       </div>
 
       <FiltersCard

@@ -12,6 +12,8 @@ import {
   WarehouseDistributionKpi,
   WarehouseDistributionSummaryPage,
   DistributionPageParams,
+  StockIndentInvoice,
+  StockIndentInvoiceProduct,
 } from '@/types/WarehouseDistributionData';
 
 // Create a distribution / stock-transfer allocation.
@@ -35,6 +37,56 @@ export const getNextAllocationNo = async (): Promise<string> => {
     return response.data?.allocationNo ?? '';
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch the next allocation number.');
+  }
+};
+
+// Stock Indent typed on the Create Allocation form -> the purchase invoice no linked
+// to it. pharmacyId narrows the match, since indent numbers restart per pharmacy.
+// GET /warehouse/distribution/stock-indent-invoice -> WarehouseDistributionController#stockIndentInvoice
+export const getStockIndentInvoice = async (
+  stockIndentNo: string,
+  pharmacyId?: string
+): Promise<StockIndentInvoice> => {
+  try {
+    const response = await api.get<StockIndentInvoice>('/warehouse/distribution/stock-indent-invoice', {
+      params: { stockIndentNo, pharmacyId: pharmacyId || undefined },
+    });
+    return response.data;
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch the stock indent.');
+  }
+};
+
+// Lines of the purchase linked to a Stock Indent, with requested/allocated/pending qty
+// and the batch stock available in the source warehouse (all in base units).
+// GET /warehouse/distribution/stock-indent/{id}/invoice-products -> #stockIndentInvoiceProducts
+export const getStockIndentInvoiceProducts = async (
+  stockIndentId: number,
+  sourceId: string
+): Promise<StockIndentInvoiceProduct[]> => {
+  try {
+    const response = await api.get<StockIndentInvoiceProduct[]>(
+      `/warehouse/distribution/stock-indent/${stockIndentId}/invoice-products`,
+      { params: { sourceId } }
+    );
+    return response.data ?? [];
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch the purchase invoice products.');
+  }
+};
+
+// Allocations raised against a Stock Indent (newest first), each with its lines.
+// GET /warehouse/distribution/stock-indent/{id}/allocations -> #stockIndentAllocations
+export const getStockIndentAllocations = async (
+  stockIndentId: number | string
+): Promise<WarehouseDistributionData[]> => {
+  try {
+    const response = await api.get<WarehouseDistributionData[]>(
+      `/warehouse/distribution/stock-indent/${stockIndentId}/allocations`
+    );
+    return response.data ?? [];
+  } catch (error) {
+    throw handleApiError(error, 'Failed to fetch the allocations for this stock indent.');
   }
 };
 

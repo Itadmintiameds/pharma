@@ -7,7 +7,7 @@ import Dropdown, { DropdownOption } from '@/app/components/common/Dropdown'
 import { getCities } from '@/services/UserManagementService'
 import { getUserOrganization } from '@/services/SetupBusinessService'
 import { getWarehousesByOrganizationId } from '@/services/SetupWarehouseService'
-import { getNextAllocationNo } from '@/services/WarehouseDistributionService'
+import { getNextAllocationNo, getStockIndentInvoice } from '@/services/WarehouseDistributionService'
 import { OrganizationWarehouse } from '@/types/SetupWarehouseData'
 import { useWarehouseStore } from '@/store/warehouseStore'
 import { warehouseLabel } from '@/types/UserData'
@@ -127,6 +127,56 @@ const AllocationDetails = ({ draft, onChange, showValidation }: AllocationDetail
     }
   }, [])
 
+  // Stock Indent ID is optional. Once one is typed (debounced), look it up and fill
+  // Purchase Invoice No. from the purchase linked to it. The destination pharmacy,
+  // when chosen, narrows the match — indent numbers restart per pharmacy.
+  // The result is tagged with the query it answers, so a stale one is ignored and
+  // "loading" is simply "no result for the current query yet".
+  const [stockIndentLookup, setStockIndentLookup] = useState<{
+    key: string
+    error?: string
+    hint?: string
+  } | null>(null)
+  const stockIndentQuery = draft.stockIndentNo.trim()
+  const stockIndentLookupKey = `${stockIndentQuery}|${draft.destinationId}`
+  const currentStockIndentLookup =
+    stockIndentQuery && stockIndentLookup?.key === stockIndentLookupKey ? stockIndentLookup : null
+  const isLookingUpStockIndent = Boolean(stockIndentQuery) && !currentStockIndentLookup
+
+  useEffect(() => {
+    const stockIndentNo = draft.stockIndentNo.trim()
+    if (!stockIndentNo) return
+    const key = `${stockIndentNo}|${draft.destinationId}`
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const result = await getStockIndentInvoice(stockIndentNo, draft.destinationId)
+        if (!active) return
+        onChange({
+          stockIndentId: result.stockIndentId,
+          purchaseInvoiceNo: result.purchaseInvoiceNo ?? '',
+        })
+        setStockIndentLookup({
+          key,
+          hint: result.purchaseInvoiceNo
+            ? undefined
+            : 'No purchase invoice is linked to this stock indent yet',
+        })
+      } catch (err) {
+        if (!active) return
+        onChange({ stockIndentId: null, purchaseInvoiceNo: '' })
+        setStockIndentLookup({
+          key,
+          error: err instanceof Error ? err.message : 'Failed to fetch the stock indent.',
+        })
+      }
+    }, 500)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [draft.stockIndentNo, draft.destinationId])
+
   useEffect(() => {
     if (draft.allocationNo) return
     let active = true
@@ -242,6 +292,25 @@ const AllocationDetails = ({ draft, onChange, showValidation }: AllocationDetail
           />
         </FormRow>
       )}
+
+      <FormRow label="Stock Indent ID (Optional)">
+        <Input
+          value={draft.stockIndentNo}
+          onChange={(e) =>
+            // A changed number no longer matches the indent found before.
+            onChange({ stockIndentNo: e.target.value, stockIndentId: null, purchaseInvoiceNo: '' })
+          }
+          placeholder="SI-2026-00001"
+          error={currentStockIndentLookup?.error}
+          hint={
+            isLookingUpStockIndent ? 'Looking up stock indent...' : currentStockIndentLookup?.hint
+          }
+        />
+      </FormRow>
+
+      <FormRow label="Purchase Invoice No.">
+        <Input value={draft.purchaseInvoiceNo} placeholder="Auto-populated" readOnly />
+      </FormRow>
 
       <FormRow label="Destination Pharmacy" required>
         <Dropdown
