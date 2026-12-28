@@ -129,7 +129,7 @@ const AllocationDetails = ({ draft, onChange, showValidation }: AllocationDetail
 
   // Stock Indent ID is optional. Once one is typed (debounced), look it up and fill
   // Purchase Invoice No. from the purchase linked to it. The destination pharmacy,
-  // when chosen, narrows the match — indent numbers restart per pharmacy.
+  // when chosen, narrows the match — older indent numbers can repeat across pharmacies.
   // The result is tagged with the query it answers, so a stale one is ignored and
   // "loading" is simply "no result for the current query yet".
   const [stockIndentLookup, setStockIndentLookup] = useState<{

@@ -41,7 +41,7 @@ export const getNextAllocationNo = async (): Promise<string> => {
 };
 
 // Stock Indent typed on the Create Allocation form -> the purchase invoice no linked
-// to it. pharmacyId narrows the match, since indent numbers restart per pharmacy.
+// to it. pharmacyId narrows the match, since older indent numbers can repeat across pharmacies.
 // GET /warehouse/distribution/stock-indent-invoice -> WarehouseDistributionController#stockIndentInvoice
 export const getStockIndentInvoice = async (
   stockIndentNo: string,

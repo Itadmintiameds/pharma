@@ -58,6 +58,17 @@ export class ProductService {
     }
   }
 
+  /** One product (GET /product/{productId}), in the same shape as getAllProducts' items. */
+  static async getProductById(productId: string) {
+    try {
+      const response = await api.get(`/product/${productId}`);
+      return response.data?.data ?? null;
+    } catch (error) {
+      console.error(`Error fetching product ${productId}:`, error);
+      throw error;
+    }
+  }
+
   static async getAllBatches() {
     try {
       const response = await api.get('/product/batches');
