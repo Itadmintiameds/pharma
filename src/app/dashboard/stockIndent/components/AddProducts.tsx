@@ -286,15 +286,46 @@ export const buildDetails = (
   return { fields, summary: summary.filter(Boolean).join(' · ') }
 }
 
+/**
+ * Shares master-list requests between several loadMasterNames calls, so a list
+ * of products fetches e.g. the molecules once rather than once per product.
+ */
+export type MasterRequestCache = Map<string, Promise<{ data?: unknown }>>
+
 /** Looks up the master-list names the product's category shows. */
-export const loadMasterNames = async (product: ProductListItem): Promise<MasterNames> => {
+export const loadMasterNames = async (
+  product: ProductListItem,
+  cache?: MasterRequestCache
+): Promise<MasterNames> => {
   const found: MasterNames = { molecules: {} }
   const tasks: Promise<unknown>[] = []
   const c = product.productCategoryId
+  const once = (key: string, request: () => Promise<{ data?: unknown }>) => {
+    if (!cache) return request()
+    let pending = cache.get(key)
+    if (!pending) {
+      pending = request()
+      cache.set(key, pending)
+    }
+    return pending
+  }
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const M = {
+    getMolecules: () => once('molecules', ProductMasterService.getMolecules) as Promise<any>,
+    getDosageForms: () => once('dosageForms', ProductMasterService.getDosageForms) as Promise<any>,
+    getFlavours: () => once('flavours', ProductMasterService.getFlavours) as Promise<any>,
+    getSupplementNetQuantityUnits: () =>
+      once('netQuantityUnits', ProductMasterService.getSupplementNetQuantityUnits) as Promise<any>,
+    getDeviceCategories: (id: string | number) =>
+      once(`deviceCategories:${id}`, () => ProductMasterService.getDeviceCategories(id)) as Promise<any>,
+    getDeviceSubCategories: (id: string | number) =>
+      once(`deviceSubCategories:${id}`, () => ProductMasterService.getDeviceSubCategories(id)) as Promise<any>,
+  }
+  /* eslint-enable @typescript-eslint/no-explicit-any */
 
   if (c === CAT.DRUG) {
     tasks.push(
-      ProductMasterService.getMolecules().then((res) => {
+      M.getMolecules().then((res) => {
         for (const m of (res.data ?? []) as { moleculeId: number; moleculeName: string }[]) {
           found.molecules[String(m.moleculeId)] = m.moleculeName
         }
@@ -306,7 +337,7 @@ export const loadMasterNames = async (product: ProductListItem): Promise<MasterN
     const a = product.productAttributeSupplements?.[0]
     if (a?.dosageFormId != null)
       tasks.push(
-        ProductMasterService.getDosageForms().then((res) => {
+        M.getDosageForms().then((res) => {
           found.dosageForm = ((res.data ?? []) as { dosageId: number; dosageName: string }[]).find(
             (d) => d.dosageId === a.dosageFormId
           )?.dosageName
@@ -314,7 +345,7 @@ export const loadMasterNames = async (product: ProductListItem): Promise<MasterN
       )
     if (a?.flavourId != null)
       tasks.push(
-        ProductMasterService.getFlavours().then((res) => {
+        M.getFlavours().then((res) => {
           found.flavour = ((res.data ?? []) as { flavourId: number; flavourName: string }[]).find(
             (f) => f.flavourId === a.flavourId
           )?.flavourName
@@ -322,7 +353,7 @@ export const loadMasterNames = async (product: ProductListItem): Promise<MasterN
       )
     if (a?.netQuantityUnitId != null)
       tasks.push(
-        ProductMasterService.getSupplementNetQuantityUnits().then((res) => {
+        M.getSupplementNetQuantityUnits().then((res) => {
           found.netQuantityUnit = (
             (res.data ?? []) as { netQuantityUnitId: number; netQuantityUnitName: string }[]
           ).find((u) => u.netQuantityUnitId === a.netQuantityUnitId)?.netQuantityUnitName
@@ -337,7 +368,7 @@ export const loadMasterNames = async (product: ProductListItem): Promise<MasterN
         : product.productAttributeNonConsumableMedicals?.[0]
     if (a?.deviceCategoryId != null) {
       tasks.push(
-        ProductMasterService.getDeviceCategories(c).then((res) => {
+        M.getDeviceCategories(c).then((res) => {
           found.deviceCategory = (
             (res.data ?? []) as { deviceCategoryId: number; deviceCategoryName: string }[]
           ).find((d) => d.deviceCategoryId === a.deviceCategoryId)?.deviceCategoryName
@@ -345,7 +376,7 @@ export const loadMasterNames = async (product: ProductListItem): Promise<MasterN
       )
       if (a.deviceSubCategoryId != null)
         tasks.push(
-          ProductMasterService.getDeviceSubCategories(a.deviceCategoryId).then((res) => {
+          M.getDeviceSubCategories(a.deviceCategoryId).then((res) => {
             found.deviceSubCategory = (
               (res.data ?? []) as { deviceSubCategoryId: number; deviceSubCategoryName: string }[]
             ).find((d) => d.deviceSubCategoryId === a.deviceSubCategoryId)?.deviceSubCategoryName

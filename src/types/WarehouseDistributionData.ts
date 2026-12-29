@@ -82,6 +82,8 @@ export interface WarehouseDistributionData {
   distributionType?: string;
   reference?: string;
   remarks?: string;
+  stockIndentId?: number | null;
+  purchaseInvoiceNo?: string | null;
   sourceType: LocationType;
   sourceId: string;
   sourceName?: string;
@@ -218,11 +220,44 @@ export interface CreateWarehouseDistributionRequest {
   distributionType?: string;
   reference?: string;
   remarks?: string;
+  stockIndentId?: number;
+  purchaseInvoiceNo?: string;
   sourceType: LocationType;
   sourceId: string;
   destinationType: LocationType;
   destinationId: string;
   lines: WarehouseDistributionLineRequest[];
+}
+
+// Mirrors StockIndentInvoiceResponse.java — a Stock Indent found by its number on
+// the Create Allocation form, with the invoice no of the purchase that fulfilled it
+// (null when no purchase is linked to the indent yet).
+// Mirrors StockIndentInvoiceProductResponse.java — one line of the purchase linked to
+// a Stock Indent. Every quantity is in base units (divide by unitContains for purchase
+// units); requested/allocated/pending are per product across the whole indent.
+export interface StockIndentInvoiceProduct {
+  productId: string;
+  productName: string;
+  packagingId?: string | null;
+  batchId?: string | null;
+  batchNo?: string | null;
+  expiryDate?: string | null;
+  purchaseUnit?: string | null;
+  smallestUnit?: string | null;
+  unitContains: number;
+  purchasedQty: number;
+  requestedQty: number;
+  allocatedQty: number;
+  pendingQty: number;
+  availableQty: number;
+}
+
+export interface StockIndentInvoice {
+  stockIndentId: number;
+  stockIndentNo: string;
+  fromPharmacyId: string;
+  fromPharmacyName?: string | null;
+  purchaseInvoiceNo?: string | null;
 }
 
 // Mirrors WarehouseDistributionDispatchLineRequest.java — how much of one issued

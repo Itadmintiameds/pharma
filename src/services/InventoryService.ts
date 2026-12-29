@@ -52,10 +52,13 @@ export const getProductStockSummary = async (
   const first = await getProductStockSummaryPage({ page: 0, size }, warehouseId);
   const rows = [...(first.data ?? [])];
   const totalPages = first.totalPages ?? 1;
-  for (let page = 1; page < totalPages; page++) {
-    const next = await getProductStockSummaryPage({ page, size }, warehouseId);
-    rows.push(...(next.data ?? []));
-  }
+  // The rest of the pages at once, not one after another.
+  const rest = await Promise.all(
+    Array.from({ length: Math.max(0, totalPages - 1) }, (_, i) =>
+      getProductStockSummaryPage({ page: i + 1, size }, warehouseId)
+    )
+  );
+  rest.forEach((next) => rows.push(...(next.data ?? [])));
   return rows;
 };
 

@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { isSuperAdminRole } from '@/access/accessControl'
 import Button from '@/app/components/common/Button'
 import { useAccess } from '@/app/components/providers/AccessProvider'
@@ -9,8 +10,12 @@ import { getProductStockSummary } from '@/services/InventoryService'
 import { ProductService } from '@/services/ProductService'
 import { closeStockIndent, getStockIndentById } from '@/services/StockIndentService'
 import { getUserNames } from '@/services/UserManagementService'
+import { getStockIndentAllocations } from '@/services/WarehouseDistributionService'
+import { PurchaseService } from '@/services/PurchaseService'
+import { usePurchaseStore } from '@/store/usePurchaseStore'
 import { usePharmacyStore } from '@/store/pharmacyStore'
 import type { StockIndent } from '@/types/StockIndentData'
+import type { DistributionStatus, WarehouseDistributionData } from '@/types/WarehouseDistributionData'
 import {
   buildDetails,
   formatQuantity,
@@ -18,8 +23,10 @@ import {
   packageUnit,
   packagingLabel,
   primaryButtonClass,
+  type MasterRequestCache,
   type ProductListItem,
 } from './AddProducts'
+import type { ProductStockSummary } from '@/types/ProductData'
 import CloseStockIndent from './CloseStockIndent'
 import { cardClass, useCentralWarehouse } from './CreateStockIndent'
 import StockIndentStatusBadge, { formatDateTime } from './StockIndentStatusBadge'
@@ -44,13 +51,31 @@ interface ProductRow {
   unit: string
 }
 
+/**
+ * Base units already allocated per product against the indent. Allocations the
+ * destination rejected never delivered anything, so they don't count.
+ */
+const allocatedBaseByProduct = (allocations: WarehouseDistributionData[]) => {
+  const byProduct = new Map<string, number>()
+  allocations
+    .filter((a) => a.currentStatus !== 'STOCK_REJECTED')
+    .flatMap((a) => a.lines ?? [])
+    .forEach((line) => {
+      byProduct.set(line.productId, (byProduct.get(line.productId) ?? 0) + (line.issueQuantity || 0))
+    })
+  return byProduct
+}
+
 /** The indent's lines, completed with product master data and the warehouse's stock. */
-const loadProductRows = async (indent: StockIndent): Promise<ProductRow[]> => {
-  // Both are extras: if one fails, its columns show "—" and the indent still opens.
-  const [products, stock] = await Promise.all([
-    ProductService.getAllProducts().catch(() => []) as Promise<ProductListItem[]>,
-    getProductStockSummary(indent.toWarehouseId).catch(() => null),
-  ])
+const loadProductRows = async (
+  indent: StockIndent,
+  allocations: WarehouseDistributionData[],
+  products: ProductListItem[],
+  stock: ProductStockSummary[] | null
+): Promise<ProductRow[]> => {
+  const allocatedBase = allocatedBaseByProduct(allocations)
+  // Every line shares the master lists, so each is fetched once.
+  const masterCache: MasterRequestCache = new Map()
 
   return Promise.all(
     (indent.stockIndentDetails ?? []).map(async (line, index) => {
@@ -58,14 +83,14 @@ const loadProductRows = async (indent: StockIndent): Promise<ProductRow[]> => {
       const pkg = product?.packagingDetails?.find((p) => p.packagingId === line.packagingId)
       const stockRow = stock?.find((s) => s.productId === line.productId)
       const details = product
-        ? buildDetails(product, await loadMasterNames(product), {
+        ? buildDetails(product, await loadMasterNames(product, masterCache), {
             dosageForm: pkg?.purchaseSmallestUnitName,
             manufacturer: stockRow?.manufacturerName ?? undefined,
           }).summary
         : ''
-      // The backend can't allocate yet, so nothing on any indent has been
-      // allocated: every requested unit is still pending.
-      const allocatedQty = 0
+      // Allocations are kept in base units (Tablet); the indent asks in packs (Strip).
+      const unitsPerPack = pkg?.purchaseUnitContains && pkg.purchaseUnitContains > 0 ? pkg.purchaseUnitContains : 1
+      const allocatedQty = Number(((allocatedBase.get(line.productId) ?? 0) / unitsPerPack).toFixed(2))
 
       return {
         key: String(line.stockIndentDetailsId ?? index),
@@ -74,7 +99,7 @@ const loadProductRows = async (indent: StockIndent): Promise<ProductRow[]> => {
         packaging: packagingLabel(pkg),
         requiredQty: line.requestedQty,
         allocatedQty,
-        pendingQty: line.requestedQty - allocatedQty,
+        pendingQty: Math.max(0, Number((line.requestedQty - allocatedQty).toFixed(2))),
         warehouseQty: stock ? (stockRow?.totalStock ?? 0) : undefined,
         stockUnit: pkg?.purchaseSmallestUnitName || '—',
         unit: packageUnit(pkg),
@@ -154,6 +179,81 @@ const ProductsTable = ({ rows, columns }: { rows: ProductRow[] | null; columns: 
   </div>
 )
 
+const ALLOCATION_STATUS_LABEL: Record<DistributionStatus, string> = {
+  DISTRIBUTION_CREATED: 'Ready to Dispatch',
+  PRODUCTS_DISPATCHED: 'Pending Receipt',
+  STOCK_RECEIVED: 'Completed',
+  STOCK_REJECTED: 'Rejected',
+}
+
+// yyyy-mm-dd -> mm/yyyy, as on the allocation's Products table
+const formatExpiry = (value?: string) => {
+  const match = value?.match(/^(\d{4})-(\d{2})/)
+  return match ? `${match[2]}/${match[1]}` : value || '—'
+}
+
+/** One allocation raised against the indent: its header, then the products it issues. */
+const AllocationCard = ({ allocation }: { allocation: WarehouseDistributionData }) => {
+  const status = allocation.currentStatus
+  return (
+    <div className="flex w-full flex-col gap-md rounded-xl border border-pneutral-200 p-md">
+      <dl className="grid w-full grid-cols-1 gap-x-xlg gap-y-md sm:grid-cols-2 md:grid-cols-3">
+        <DetailPair label="Allocation No" value={allocation.allocationNo || '—'} />
+        <DetailPair label="Allocation Date" value={formatDateTime(allocation.allocationDate ?? '')} />
+        <DetailPair
+          label="Status"
+          value={status ? ALLOCATION_STATUS_LABEL[status] ?? status : '—'}
+        />
+        <DetailPair label="Source" value={allocation.sourceName || allocation.sourceId || '—'} />
+        <DetailPair
+          label="Destination"
+          value={allocation.destinationName || allocation.destinationId || '—'}
+        />
+        <DetailPair label="Purchase Invoice No." value={allocation.purchaseInvoiceNo || '—'} />
+      </dl>
+
+      <div className="w-full overflow-x-auto">
+        <table className="w-full min-w-150 border-collapse text-left font-body text-p3 text-pneutral-900">
+          <thead className="bg-secondary-50">
+            <tr>
+              {['Sl. No.', 'Product Name', 'Batch No.', 'Expiry Date', 'Issue Qty', 'Unit'].map((header) => (
+                <th key={header} scope="col" className={`${cellClass} font-semibold`}>
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {(allocation.lines ?? []).map((line, index) => {
+              const unitsPerPack =
+                line.packaging?.purchaseUnitContains && line.packaging.purchaseUnitContains > 0
+                  ? line.packaging.purchaseUnitContains
+                  : 1
+              return (
+                <tr
+                  key={line.warehouseDistributionDetailsId ?? `${line.productId}-${line.batchId}`}
+                  className="border-b border-pneutral-200"
+                >
+                  <td className={`${cellClass} font-normal`}>{index + 1}</td>
+                  <td className={`${cellClass} font-normal`}>
+                    {line.product?.productName || line.productId}
+                  </td>
+                  <td className={`${cellClass} font-normal`}>{line.batch?.batchNumber || '—'}</td>
+                  <td className={`${cellClass} font-normal`}>{formatExpiry(line.batch?.expiryDate)}</td>
+                  <td className={`${cellClass} font-normal`}>
+                    {Number(((line.issueQuantity || 0) / unitsPerPack).toFixed(2))}
+                  </td>
+                  <td className={`${cellClass} font-normal`}>{line.packaging?.purchaseUnit || '—'}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------ */
 /* View                                                                */
 /* ------------------------------------------------------------------ */
@@ -181,6 +281,10 @@ const StockIndentView = ({
 }: StockIndentViewProps) => {
   const [indent, setIndent] = useState<StockIndent | null>(null)
   const [rows, setRows] = useState<ProductRow[] | null>(null)
+  /** Whether a purchase (Goods Receipt) is already linked to this indent; null while loading. */
+  const [hasPurchase, setHasPurchase] = useState<boolean | null>(null)
+  /** Null while loading; stays empty if they couldn't be fetched (the indent still opens). */
+  const [allocations, setAllocations] = useState<WarehouseDistributionData[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [closeOpen, setCloseOpen] = useState(false)
   const dismissClose = useCallback(() => setCloseOpen(false), [])
@@ -193,11 +297,35 @@ const StockIndentView = ({
   useEffect(() => {
     let active = true
     const load = async () => {
+      // Everything that doesn't need the indent starts alongside it, rather than
+      // waiting for it. The extras never reject: if one fails, its part shows
+      // empty or "—" and the indent still opens.
+      const allocationsReq = getStockIndentAllocations(stockIndentId).catch(() => [] as WarehouseDistributionData[])
+      // One indent can be linked to only one purchase. If this can't be read,
+      // assume none: the backend still refuses a second purchase on create.
+      const linkedIdsReq = PurchaseService.getLinkedStockIndentIds().catch(() => [] as number[])
       try {
         const found = await getStockIndentById(stockIndentId)
         if (!active) return
         setIndent(found)
-        const productRows = await loadProductRows(found)
+        // Just the indent's own products, each on its own: one that can't be read
+        // only loses its details, the other lines still show theirs.
+        const productIds = [...new Set((found.stockIndentDetails ?? []).map((l) => l.productId))]
+        const productsReq = Promise.all(
+          productIds.map((id) =>
+            (ProductService.getProductById(id) as Promise<ProductListItem | null>).catch(() => null)
+          )
+        ).then((list) => list.filter((p): p is ProductListItem => p != null))
+        // The stock is the indent's warehouse's, so it waits for the indent.
+        const stockReq = getProductStockSummary(found.toWarehouseId).catch(() => null)
+
+        allocationsReq.then((a) => active && setAllocations(a))
+        linkedIdsReq.then(
+          (ids) => active && setHasPurchase(ids.includes(Number(found.stockIndentId ?? stockIndentId)))
+        )
+        const [foundAllocations, products, stock] = await Promise.all([allocationsReq, productsReq, stockReq])
+        if (!active) return
+        const productRows = await loadProductRows(found, foundAllocations, products, stock)
         if (active) setRows(productRows)
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Failed to fetch stock indent')
@@ -214,8 +342,42 @@ const StockIndentView = ({
     warehouse.warehouseId === indent?.toWarehouseId ? warehouse.warehouseName : undefined
   const isClosed = indent?.stockIndentStatus?.toUpperCase() === 'CLOSED'
   // Only the warehouse side acts on an indent; the raising pharmacy just views it.
-  const { roleName, isWarehouseManager } = useAccess()
-  const showActions = !isClosed && (isWarehouseManager || isSuperAdminRole(roleName))
+  // A super admin acts on it only while switched to the warehouse side.
+  const { roleName, isWarehouseManager, actingAsWarehouse } = useAccess()
+  const isWarehouseSide = isWarehouseManager || (isSuperAdminRole(roleName) && actingAsWarehouse)
+  const showActions = !isClosed && isWarehouseSide
+  // A completed indent is already fulfilled, so there is nothing left to close.
+  const isCompleted = indent?.stockIndentStatus?.toUpperCase() === 'COMPLETED'
+  const canClose = showActions && !isCompleted
+  // Once stock has been allocated against the indent it is being fulfilled, so it
+  // no longer needs a purchase or a new allocation. Hidden while allocations load,
+  // so the buttons don't flash and then disappear.
+  const canPurchaseOrAllocate = allocations !== null && allocations.length === 0
+  // A pending indent offers only Close and Create Purchase: no allocating yet.
+  const isPending = (indent?.stockIndentStatus ?? 'PENDING').toUpperCase() === 'PENDING'
+  const canAllocate = !isPending && canPurchaseOrAllocate
+  // A purchase already made for this indent can't be made again.
+  const canCreatePurchase = (isPending || canPurchaseOrAllocate) && hasPurchase === false
+
+  const router = useRouter()
+
+  // Allocate Products opens Warehouse Distribution's Create Allocation at step 1,
+  // with this indent's number ready in step 3's Stock Indent ID.
+  const handleAllocate =
+    onAllocate ??
+    (() => {
+      const params = new URLSearchParams({ view: 'create' })
+      if (indent?.stockIndentNo) params.set('stockIndentNo', indent.stockIndentNo)
+      router.push(`/dashboard/warehouseDistribution?${params.toString()}`)
+    })
+
+  // Create Purchase opens a fresh Goods Receipt with this indent already picked.
+  const handleCreatePurchase =
+    onCreatePurchase ??
+    (() => {
+      usePurchaseStore.getState().resetPurchase()
+      router.push(`/dashboard/purchase?view=add&stockIndentId=${indent?.stockIndentId ?? stockIndentId}`)
+    })
 
   // Closing is the only edit an indent gets, so on a closed one modifiedBy is
   // the user who closed it — a user id, shown by name once known.
@@ -318,9 +480,19 @@ const StockIndentView = ({
           {/* Allocation Details */}
           <section className={cardClass}>
             <h2 className="text-h6 font-semibold text-pneutral-900">Allocation Details</h2>
-            <div className="w-full rounded-2xl bg-secondary-50 p-xlg text-center">
-              <p className="font-body text-p3 font-semibold text-pneutral-900">No products allocated yet</p>
-            </div>
+            {allocations === null ? (
+              <p role="status" className="w-full py-md text-center font-body text-p3 text-pneutral-700">
+                Loading…
+              </p>
+            ) : allocations.length === 0 ? (
+              <div className="w-full rounded-2xl bg-secondary-50 p-xlg text-center">
+                <p className="font-body text-p3 font-semibold text-pneutral-900">No products allocated yet</p>
+              </div>
+            ) : (
+              allocations.map((allocation) => (
+                <AllocationCard key={allocation.warehouseDistributionId ?? allocation.allocationNo} allocation={allocation} />
+              ))
+            )}
           </section>
 
           {/* Closure Details — only once the indent is closed */}
@@ -336,21 +508,27 @@ const StockIndentView = ({
           )}
 
           {/* Action row — warehouse manager / super admin only, and not on a closed indent */}
-          {showActions && (
+          {showActions && (canClose || canCreatePurchase || canAllocate) && (
             <div className="flex w-full flex-col gap-sm sm:flex-row sm:flex-wrap sm:justify-end">
-              <button type="button" onClick={() => setCloseOpen(true)} className={whiteButtonClass}>
-                Close Stock Indent
-              </button>
-              <button type="button" onClick={onCreatePurchase} className={whiteButtonClass}>
-                Create Purchase
-              </button>
-              <Button type="button" onClick={onAllocate} className={primaryButtonClass}>
-                Allocate Products
-              </Button>
+              {canClose && (
+                <button type="button" onClick={() => setCloseOpen(true)} className={whiteButtonClass}>
+                  Close Stock Indent
+                </button>
+              )}
+              {canCreatePurchase && (
+                <button type="button" onClick={handleCreatePurchase} className={whiteButtonClass}>
+                  Create Purchase
+                </button>
+              )}
+              {canAllocate && (
+                <Button type="button" onClick={handleAllocate} className={primaryButtonClass}>
+                  Allocate Products
+                </Button>
+              )}
             </div>
           )}
 
-          {closeOpen && showActions && (
+          {closeOpen && canClose && (
             <CloseStockIndent
               stockIndentNo={indent.stockIndentNo ?? '—'}
               pharmacyName={pharmacyName}

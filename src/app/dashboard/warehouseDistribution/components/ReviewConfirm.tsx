@@ -119,11 +119,17 @@ const ReviewConfirm = ({ draft, onEditAllocationDetails, submitError }: ReviewCo
               value={draft.allocationDate ? formatAllocationDate(draft.allocationDate) : '—'}
             />
             <DetailRow label="Distribution Type" value={distributionType} />
+            {draft.stockIndentNo && (
+              <DetailRow label="Stock Indent ID" value={draft.stockIndentNo} />
+            )}
           </div>
           <div className="flex w-full flex-col gap-3">
             <DetailRow label="Source Warehouse" value={source} />
             <DetailRow label="Destination Pharmacy" value={draft.destinationLabel || '—'} />
             <DetailRow label="Reference" value={draft.referenceLabel || 'None'} />
+            {draft.purchaseInvoiceNo && (
+              <DetailRow label="Purchase Invoice No." value={draft.purchaseInvoiceNo} />
+            )}
           </div>
         </div>
 

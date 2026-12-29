@@ -21,6 +21,11 @@ const STATUS_META: Record<StockIndentStatus, { label: string; className: string 
     className:
       'rounded-3xl border border-danger-600 bg-danger-50 px-sm py-xxsm text-label-l3 text-danger-600',
   },
+  PURCHASED: {
+    label: 'Purchased',
+    className:
+      'rounded-3xl border border-secondary-600 bg-secondary-50 px-sm py-xxsm text-label-l3 text-secondary-700',
+  },
   COMPLETED: {
     label: 'Completed',
     className:

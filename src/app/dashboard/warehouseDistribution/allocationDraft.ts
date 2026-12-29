@@ -40,6 +40,12 @@ export interface AllocationDraft {
   allocationDate: string
   sourceId: string
   sourceLabel: string
+  /** Indent number as typed on step 3 (optional). */
+  stockIndentNo: string
+  /** Resolved from stockIndentNo by the lookup; null until it matches an indent. */
+  stockIndentId: number | null
+  /** Auto-filled from the purchase linked to the resolved indent. */
+  purchaseInvoiceNo: string
   destinationId: string
   destinationLabel: string
   reference: string
@@ -59,6 +65,9 @@ export const createInitialAllocationDraft = (): AllocationDraft => ({
   allocationDate: new Date().toISOString().slice(0, 10),
   sourceId: '',
   sourceLabel: '',
+  stockIndentNo: '',
+  stockIndentId: null,
+  purchaseInvoiceNo: '',
   destinationId: '',
   destinationLabel: '',
   reference: '',
@@ -94,6 +103,9 @@ export const distributionToAllocationDraft = (
   allocationDate: formatDate(distribution.allocationDate),
   sourceId: distribution.sourceId,
   sourceLabel: distribution.sourceName || distribution.sourceId,
+  stockIndentNo: '',
+  stockIndentId: distribution.stockIndentId ?? null,
+  purchaseInvoiceNo: distribution.purchaseInvoiceNo ?? '',
   destinationId: distribution.destinationId,
   destinationLabel: distribution.destinationName || distribution.destinationId,
   reference: distribution.reference ?? '',
@@ -121,6 +133,8 @@ export const buildCreateAllocationRequest = (
   distributionType: distributionTypeLabel(draft.distributionMode),
   reference: draft.referenceLabel || undefined,
   remarks: draft.remarks || undefined,
+  stockIndentId: draft.stockIndentId ?? undefined,
+  purchaseInvoiceNo: draft.purchaseInvoiceNo || undefined,
   sourceType: draft.distributionMode === 'warehouse' ? 'WAREHOUSE' : 'PHARMACY',
   sourceId: draft.sourceId,
   destinationType: 'PHARMACY',

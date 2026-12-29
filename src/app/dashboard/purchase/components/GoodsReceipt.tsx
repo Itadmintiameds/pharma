@@ -44,8 +44,11 @@ const GoodsReceipt: React.FC<GoodsReceiptProps> = ({ onClose }) => {
   const [stockIndents, setStockIndents] = useState<StockIndent[]>([]);
   const [linkedStockIndentIds, setLinkedStockIndentIds] = useState<Set<number>>(new Set());
   const [isLoadingStockIndents, setIsLoadingStockIndents] = useState(false);
+  // Opened from a Stock Indent's "Create Purchase" (?stockIndentId=…), that indent
+  // starts selected; otherwise whatever the in-progress purchase already had.
+  const stockIndentIdParam = Number(searchParams.get("stockIndentId")) || null;
   const [selectedStockIndentId, setSelectedStockIndentId] = useState<number | null>(
-    storeStockIndentId ?? null
+    storeStockIndentId ?? stockIndentIdParam
   );
 
   useEffect(() => {
