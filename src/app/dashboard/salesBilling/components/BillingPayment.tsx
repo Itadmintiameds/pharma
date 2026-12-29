@@ -6,27 +6,24 @@
  * Designed according to the high-fidelity Payment POS specifications.
  */
 
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import {
   BillLine,
   BillTotals,
   CustomerInfo,
   PaymentDetails,
-  PaymentMode,
+  PaymentSplit,
 } from "@/types/BillingData";
 import { formatAmount } from "@/utils/billingTotals";
 import {
-  TRANSACTION_ID_MAX,
-  firstError,
-  receivedAmountSchema,
-  sanitizeNumber,
-  sanitizeTransactionId,
+  splitRemaining,
   toPaise,
-  transactionIdSchema,
+  validateSplitPayments,
+  type SplitPaymentErrors,
 } from "@/app/schema/BillingSchema";
 import { showToast } from "@/app/components/common/Toast";
-import Input from "@/app/components/common/Input";
 import { BACK_BUTTON, PRIMARY_BUTTON } from "./billingButtons";
+import SplitPaymentFields, { type PaymentRow } from "./SplitPaymentFields";
 
 interface BillingPaymentProps {
   customer: CustomerInfo;
@@ -34,7 +31,11 @@ interface BillingPaymentProps {
   totals: BillTotals;
   /** Back to the cart with everything intact. */
   onBack: () => void;
-  onGenerateInvoice: (payment: PaymentDetails) => void;
+  /** The buttons stay disabled until a returned promise settles. */
+  onGenerateInvoice: (payment: PaymentDetails) => void | Promise<void>;
+  /** The payment entered before, when coming back from the invoice — or, when
+   *  settling, the payments that are still to be recorded. */
+  initialPayment?: PaymentDetails;
   /**
    * "settle" collects what is still owed on a saved bill instead of billing a
    * new cart — the amount due is `pendingAmount` rather than the whole net.
@@ -55,19 +56,41 @@ interface BillingPaymentProps {
  */
 const PARTIAL_PAYMENT_CUSTOMER_TYPES = ["IP_PATIENT"];
 
-/** Cash and credit carry no transaction reference of their own. */
-const REFERENCE_MODES: PaymentMode[] = ["UPI", "CARD"];
+const NO_SPLIT_ERRORS: SplitPaymentErrors = { rows: [], total: "" };
 
-const PAYMENT_MODES: {
-  label: string;
-  value: PaymentMode;
-  iconPath: string;
-}[] = [
-  { label: "Cash", value: "CASH", iconPath: "/Billing/Cash.svg" },
-  { label: "UPI", value: "UPI", iconPath: "/Billing/UPI.svg" },
-  { label: "Card", value: "CARD", iconPath: "/Billing/CARD.svg" },
-  { label: "Credit", value: "CREDIT", iconPath: "/Billing/CARD.svg" },
-];
+/**
+ * One cash payment: for the whole bill, which is all most bills need, or left
+ * blank for an in-patient, who may hand over only part of it. The payments
+ * entered before come back instead, unless the bill has changed since or a
+ * balance they left is no longer allowed.
+ */
+const initialPaymentRows = (
+  amountDue: number,
+  canPayPartially: boolean,
+  previous?: PaymentDetails
+): PaymentRow[] => {
+  const rows = (previous?.splits ?? []).map((split, index) => ({
+    id: index + 1,
+    paymentMode: split.paymentMode,
+    amount: split.amount.toFixed(2),
+    referenceNo: split.referenceNo,
+  }));
+  const pending = previous?.pendingAmount ?? 0;
+  const stillFits =
+    rows.length > 0 &&
+    toPaise(splitRemaining(rows, amountDue)) === toPaise(pending) &&
+    (canPayPartially || pending === 0);
+  return stillFits
+    ? rows
+    : [
+        {
+          id: 1,
+          paymentMode: "CASH",
+          amount: canPayPartially ? "" : amountDue.toFixed(2),
+          referenceNo: "",
+        },
+      ];
+};
 
 const BillingPayment: React.FC<BillingPaymentProps> = ({
   customer,
@@ -75,6 +98,7 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
   totals,
   onBack,
   onGenerateInvoice,
+  initialPayment,
   mode = "create",
   pendingAmount,
   billNo,
@@ -93,42 +117,14 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
   // screen whose whole purpose is collecting an outstanding balance.
   const canPayOnCredit = canPayPartially && !isSettling;
 
-  /**
-   * A walk-in, outpatient or daycare bill has to be cleared in full, so there
-   * is nothing for the cashier to decide: the field shows the whole amount and
-   * is locked. Only an admitted patient types a part payment.
-   */
-  const mustPayInFull = !canPayPartially;
-
-  const [paymentMode, setPaymentMode] = useState<PaymentMode>("CASH");
-  // Left blank on purpose — the cashier types what was handed over.
-  const [amountReceived, setAmountReceived] = useState("");
-  const [referenceNo, setReferenceNo] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-
-  // Credit means nothing was handed over — the whole bill stays pending.
-  const isCredit = paymentMode === "CREDIT";
-  const needsReference = REFERENCE_MODES.includes(paymentMode);
-
-  /**
-   * A locked field takes the amount due directly rather than through state:
-   * seeding the input instead would leave a stale figure behind if the amount
-   * changed, and it is the one number that must not be able to drift.
-   */
-  const received = isCredit
-    ? 0
-    : mustPayInFull
-    ? amountDue
-    : Number(amountReceived) || 0;
-
-  // Compared in paise throughout: 91.6100 against 91.61 is not a shortfall.
-  const changeDue = useMemo(
-    () => Math.max(0, toPaise(received) - toPaise(amountDue)) / 100,
-    [received, amountDue]
+  const [paymentRows, setPaymentRows] = useState<PaymentRow[]>(() =>
+    initialPaymentRows(amountDue, canPayPartially, initialPayment)
   );
-
-  /** What is still owed after this payment. */
-  const shortfall = Math.max(0, toPaise(amountDue) - toPaise(received)) / 100;
+  const [splitErrors, setSplitErrors] =
+    useState<SplitPaymentErrors>(NO_SPLIT_ERRORS);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  /** What is still owed after these payments. */
+  const splitLeft = splitRemaining(paymentRows, amountDue);
 
   /**
    * The summary rows above Net Amount. Taxable and GST are the tax split of
@@ -152,42 +148,54 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
   ];
 
   /**
-   * Messages sit under their own field. Only UPI and card carry a reference.
-   * An in-patient may pay in part or not at all through any mode; everyone
-   * else has to clear the bill. Credit is fixed at nothing received.
+   * An in-patient may pay a new bill in part or not at all; everyone else has
+   * to clear it. Only a bill discounted to nothing has nothing to collect.
    */
-  const validate = () => {
-    const next = {
-      // Nothing to check when the amount is fixed: credit collects zero, and a
-      // locked field is the amount due by construction.
-      amount:
-        isCredit || mustPayInFull
-          ? ""
-          : firstError(
-              receivedAmountSchema(amountDue, canPayPartially),
-              amountReceived
-            ),
-      referenceNo: firstError(transactionIdSchema(needsReference), referenceNo),
-    };
+  const handleGenerate = async () => {
+    const next = validateSplitPayments(
+      paymentRows,
+      amountDue,
+      canPayPartially,
+      !isSettling && (canPayPartially || amountDue <= 0)
+    );
+    setSplitErrors(next);
 
-    setErrors(next);
-    return !Object.values(next).some(Boolean);
-  };
-
-  const handleGenerate = () => {
-    if (!validate()) {
+    if (next.rows.some((row) => Object.values(row).some(Boolean))) {
       showToast.error("Please correct the highlighted fields.");
       return;
     }
+    if (next.total) {
+      showToast.error(next.total);
+      return;
+    }
 
-    onGenerateInvoice({
-      paymentMode,
-      amountReceived: received,
-      referenceNo: needsReference ? referenceNo : "",
-      remarks: "",
-      changeDue,
-      pendingAmount: shortfall,
-    });
+    const splits: PaymentSplit[] = paymentRows.flatMap((row) =>
+      row.paymentMode === ""
+        ? []
+        : [
+            {
+              paymentMode: row.paymentMode,
+              amount: toPaise(Number(row.amount)) / 100,
+              referenceNo: row.referenceNo.trim(),
+            },
+          ]
+    );
+
+    // Held while saving: a second click would record the payments twice.
+    setIsSubmitting(true);
+    try {
+      await onGenerateInvoice({
+        paymentMode: splits[0].paymentMode,
+        amountReceived: (toPaise(amountDue) - toPaise(splitLeft)) / 100,
+        referenceNo: splits[0].referenceNo,
+        remarks: "",
+        changeDue: 0,
+        pendingAmount: splitLeft,
+        splits,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -225,124 +233,24 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
               Payment Mode
             </div>
 
-            {/* Payment Mode Selection Boxes */}
-            <div className="flex items-center gap-[16px] flex-wrap sm:flex-nowrap">
-              {PAYMENT_MODES.filter(
-                (mode) => mode.value !== "CREDIT" || canPayOnCredit
-              ).map((mode) => {
-                const isSelected = paymentMode === mode.value;
-                return (
-                  <button
-                    key={mode.value}
-                    type="button"
-                    onClick={() => {
-                      setPaymentMode(mode.value);
-                      setErrors({});
-                      // Credit collects nothing; cash and credit carry no
-                      // reference, so neither field keeps a stale value.
-                      if (mode.value === "CREDIT") setAmountReceived("0");
-                      else if (paymentMode === "CREDIT") setAmountReceived("");
-                      if (!REFERENCE_MODES.includes(mode.value))
-                        setReferenceNo("");
-                    }}
-                    className={`w-[98px] h-[102px] rounded-[12px] p-[12px] flex flex-col items-center justify-center gap-[8px] border transition-all cursor-pointer ${
-                      isSelected
-                        ? "border-[#378200] bg-[#DCF7CB] shadow-2xs"
-                        : "border-[#D5D5D4] bg-white hover:bg-pneutral-50"
-                    }`}
-                  >
-                    <img
-                      src={mode.iconPath}
-                      alt={mode.label}
-                      className="h-[34px] w-auto object-contain"
-                    />
-                    <span
-                      className={`text-[14px] leading-none ${
-                        isSelected
-                          ? "font-bold text-[#378200]"
-                          : "font-semibold text-[#1E1E1D]"
-                      }`}
-                    >
-                      {mode.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Input Fields — the shared Input carries the label, the required
-                asterisk, the error line and the read-only / disabled grounds,
-                so none of that is restated here. */}
-            <div className="flex flex-col gap-[16px] pt-2">
-              <Input
-                label="Received Amount"
-                required
-                inputMode="decimal"
-                // Locked, the field shows the amount due itself; `received` is
-                // taken from the same figure rather than from this string.
-                value={mustPayInFull ? formatAmount(amountDue) : amountReceived}
-                onChange={(e) => {
-                  setAmountReceived(sanitizeNumber(e.target.value));
-                  setErrors((prev) => ({ ...prev, amount: "" }));
-                }}
-                placeholder="0.00"
-                readOnly={mustPayInFull}
-                disabled={isCredit}
-                error={errors.amount}
-                hint={
-                  isCredit
-                    ? "Nothing is collected on credit — the whole bill stays pending."
-                    : `${
-                        isSettling ? "Pending" : "Amount due"
-                      }: ₹ ${formatAmount(amountDue)}${
-                        mustPayInFull ? " — collected in full" : ""
-                      }`
-                }
-              />
-
-              {/* An in-patient may settle the rest later, so what is left over
-                  is captured against the bill. Everyone else pays in full and
-                  never sees this. */}
-              {canPayPartially && (
-                <Input
-                  label="Pending Amount (optional)"
-                  value={formatAmount(shortfall)}
-                  readOnly
-                  hint={
-                    shortfall > 0
-                      ? `₹ ${formatAmount(shortfall)} will remain pending on this bill`
-                      : "Bill is fully paid — nothing pending"
-                  }
-                />
-              )}
-
-              {/* Cash and credit have no reference of their own. */}
-              {needsReference && (
-                <Input
-                  label="UPI Reference/Transaction ID"
-                  required
-                  value={referenceNo}
-                  maxLength={TRANSACTION_ID_MAX}
-                  onChange={(e) => {
-                    setReferenceNo(sanitizeTransactionId(e.target.value));
-                    setErrors((prev) => ({ ...prev, referenceNo: "" }));
-                  }}
-                  placeholder="UTR123456789012"
-                  error={errors.referenceNo}
-                />
-              )}
-            </div>
+            <SplitPaymentFields
+              rows={paymentRows}
+              amountDue={amountDue}
+              remaining={splitLeft}
+              errors={splitErrors}
+              canPayPartially={canPayPartially}
+              canPayOnCredit={canPayOnCredit}
+              amountDueLabel={isSettling ? "Pending" : "Amount due"}
+              onChange={(rows) => {
+                setPaymentRows(rows);
+                setSplitErrors(NO_SPLIT_ERRORS);
+              }}
+            />
           </div>
 
-          {/* Right Card: Billing Summary — 321.25 x 258 at 16px padding, and
-              self-start so it keeps that height however tall the payment mode
-              card beside it grows. Settling adds two rows, so only the create
-              flow is pinned to the exact height. */}
-          <div
-            className={`w-full lg:w-[321.25px] self-start shrink-0 rounded-[16px] border border-[#D5D5D4] bg-white p-4 shadow-sm flex flex-col gap-2 ${
-              isSettling ? "h-auto" : "lg:h-[258px]"
-            }`}
-          >
+          {/* Right Card: Billing Summary — self-start so it keeps its own height
+              however tall the payment mode card beside it grows. */}
+          <div className="w-full lg:w-[321.25px] self-start shrink-0 rounded-[16px] border border-[#D5D5D4] bg-white p-4 shadow-sm flex flex-col gap-2 h-auto">
             <div className="h-6 font-body text-p5 font-bold leading-8 text-pneutral-800">
               Billing Summary
             </div>
@@ -395,6 +303,29 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
                 </div>
               </>
             )}
+
+            {/* What is being taken on this screen, updated as it is typed. */}
+            <div className="flex h-8 items-center gap-3">
+              <span className="w-[108px] shrink-0 font-body text-p4 font-normal leading-8 text-pneutral-800">
+                {isSettling ? "Paying Now" : "Total Paid"}
+              </span>
+              <span className="min-w-[73px] flex-1 text-right font-body text-p4 font-normal leading-8 text-pneutral-800">
+                ₹ {formatAmount((toPaise(amountDue) - toPaise(splitLeft)) / 100)}
+              </span>
+            </div>
+
+            <div
+              className={`flex h-8 items-center gap-3 font-body text-p4 font-semibold leading-8 ${
+                splitLeft === 0 ? "text-pneutral-800" : "text-warning-600"
+              }`}
+            >
+              <span className="w-[108px] shrink-0">
+                {canPayPartially && !isSettling ? "Pending" : "Remaining"}
+              </span>
+              <span className="min-w-[73px] flex-1 text-right">
+                ₹ {formatAmount(Math.max(0, splitLeft))}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -404,6 +335,7 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
         <button
           type="button"
           onClick={onBack}
+          disabled={isSubmitting}
           className={`${BACK_BUTTON} w-[108px] shrink-0`}
         >
           Back
@@ -411,9 +343,14 @@ const BillingPayment: React.FC<BillingPaymentProps> = ({
         <button
           type="button"
           onClick={handleGenerate}
+          disabled={isSubmitting}
           className={`${PRIMARY_BUTTON} w-[219px] shrink-0`}
         >
-          {isSettling ? "Record Payment" : "Generate Invoice"}
+          {!isSettling
+            ? "Generate Invoice"
+            : isSubmitting
+            ? "Recording..."
+            : "Record Payment"}
         </button>
       </div>
     </div>

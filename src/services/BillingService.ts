@@ -6,6 +6,7 @@ import {
   CreateBillingPayload,
   CustomerInfo,
   PaymentDetails,
+  PaymentSplit,
   SettlePaymentPayload,
 } from '@/types/BillingData';
 import {
@@ -122,6 +123,29 @@ export const buildBillingPayload = ({
     totalNetAmountAfterRoundOff - (payment.amountReceived || 0)
   );
 
+  // One record per payment, each carrying the balance left after it — so 150
+  // cash then 9 UPI on a bill of 159 records 9 pending, then 0.
+  const splits = payment.splits?.length
+    ? payment.splits
+    : [
+        {
+          paymentMode: payment.paymentMode,
+          amount: payment.amountReceived || 0,
+          referenceNo: payment.referenceNo,
+        },
+      ];
+  let collected = 0;
+  const billingPayments = splits.map((split) => {
+    collected = money(collected + split.amount);
+    return {
+      paymentMode: split.paymentMode,
+      // Cash has no reference of its own.
+      transactionId: split.referenceNo || null,
+      receivedAmount: money(split.amount),
+      pendingAmount: money(Math.max(0, totalNetAmountAfterRoundOff - collected)),
+    };
+  });
+
   return {
     // An existing customer is referenced by id alone; a new one is created from
     // the name and phone the counter typed. `patientNumber` only travels when
@@ -160,15 +184,7 @@ export const buildBillingPayload = ({
       : {}),
 
     billingDetails,
-    billingPayments: [
-      {
-        paymentMode: payment.paymentMode,
-        // Cash has no reference of its own.
-        transactionId: payment.referenceNo || null,
-        receivedAmount: money(payment.amountReceived),
-        pendingAmount: money(pendingAmount),
-      },
-    ],
+    billingPayments,
   };
 };
 
@@ -213,6 +229,32 @@ export const settleBillingPayment = async (
   }
 };
 
+/**
+ * Records several payments against a saved bill, in order. The endpoint takes
+ * one at a time, so this stops at the first failure and says how many went
+ * through; the ones before it are saved and must not be sent again.
+ */
+export const settleBillingPayments = async (
+  billingId: number | string,
+  splits: PaymentSplit[]
+): Promise<{ recorded: number; error?: Error }> => {
+  for (let i = 0; i < splits.length; i++) {
+    try {
+      await settleBillingPayment(billingId, {
+        paymentMode: splits[i].paymentMode,
+        transactionId: splits[i].referenceNo || null,
+        receivedAmount: money(splits[i].amount),
+      });
+    } catch (err) {
+      return {
+        recorded: i,
+        error: err instanceof Error ? err : new Error('Failed to record the payment.'),
+      };
+    }
+  }
+  return { recorded: splits.length };
+};
+
 export const createBilling = async (payload: CreateBillingPayload) => {
   try {
     const response = await api.post('/billing/create', payload);
@@ -221,6 +263,17 @@ export const createBilling = async (payload: CreateBillingPayload) => {
     throw handleApiError(error, 'Failed to create the bill.');
   }
 };
+
+/**
+ * Payments in the order they were taken. The API does not promise an order, and
+ * the last one is read as the balance still owed on the bill.
+ */
+const withOrderedPayments = (bill: BillingRecord): BillingRecord => ({
+  ...bill,
+  billingPayments: [...(bill.billingPayments ?? [])].sort(
+    (a, b) => a.paymentId - b.paymentId
+  ),
+});
 
 /** Every bill for the selected pharmacy (X-Pharmacy-Id header). */
 export interface BillingPage {
@@ -261,7 +314,10 @@ export const getAllBillings = async (): Promise<BillingRecord[]> => {
 export const getBillingPage = async (params: { page: number; size: number; search?: string }): Promise<BillingPage> => {
   try {
     const response = await api.get('/billing/allBilling', { params });
-    return response.data;
+    return {
+      ...response.data,
+      content: (response.data?.content ?? []).map(withOrderedPayments),
+    };
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch bills.');
   }
@@ -274,7 +330,7 @@ export const getAllBillingsByPhoneNumber = async (
 ): Promise<BillingRecord[]> => {
   try {
     const response = await api.get('/billing/byPhoneNumber', { params: { phoneNo } });
-    return response.data ?? [];
+    return (response.data ?? []).map(withOrderedPayments);
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch bills for this phone number.');
   }
@@ -284,7 +340,7 @@ export const getAllBillingsByPhoneNumber = async (
 export const getBillingByBillNo = async (billNo: string): Promise<BillingRecord | null> => {
   try {
     const response = await api.get('/billing/byBillNo', { params: { billNo } });
-    return response.data ?? null;
+    return response.data ? withOrderedPayments(response.data) : null;
   } catch (error) {
     throw handleApiError(error, 'Failed to find the bill.');
   }
@@ -296,7 +352,7 @@ export const getBillingById = async (
 ): Promise<BillingRecord> => {
   try {
     const response = await api.get(`/billing/${billingId}`);
-    return response.data;
+    return withOrderedPayments(response.data);
   } catch (error) {
     throw handleApiError(error, 'Failed to fetch the bill.');
   }

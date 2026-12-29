@@ -221,8 +221,18 @@ export interface BillTotals {
   netAmount: number;
 }
 
-export interface PaymentDetails {
+/** One of the payments a bill was cleared with. */
+export interface PaymentSplit {
   paymentMode: PaymentMode;
+  amount: number;
+  /** Blank for cash. */
+  referenceNo: string;
+}
+
+export interface PaymentDetails {
+  /** The first payment's mode when the bill was cleared through several. */
+  paymentMode: PaymentMode;
+  /** Everything received, across all the payments. */
   amountReceived: number;
   referenceNo: string;
   remarks: string;
@@ -231,6 +241,9 @@ export interface PaymentDetails {
   /** Still owed after this payment — non-zero only for an in-patient, who may
    *  pay in part through any mode or bill the whole amount to credit. */
   pendingAmount: number;
+  /** Each payment being taken now, in order. Absent on a saved bill, whose
+   *  payments are in `history`. */
+  splits?: PaymentSplit[];
   /** Every payment taken against a saved bill, oldest first — set only when
    *  viewing one. The invoice falls back to the bill date and amountReceived
    *  when it is absent (a bill still being rung up). */
@@ -365,7 +378,8 @@ export interface BillRecord {
   customerName: string;
   mobileNo: string;
   totalItems: number;
-  paymentMode: PaymentMode;
+  /** Every mode the bill was paid with, in the order taken. */
+  paymentModes: PaymentMode[];
   status: BillStatus;
   netAmount: number;
 }

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { PaymentMode } from "@/types/BillingData";
+import { REFERENCE_MODES } from "@/utils/paymentModes";
 
 /**
  * Validation for the POS screens. `sanitize*` runs on every keystroke so bad
@@ -119,40 +121,92 @@ export const transactionIdSchema = (required: boolean) =>
  */
 export const toPaise = (value: number) => Math.round((value || 0) * 100);
 
-/**
- * @param amountDue what the bill still owes — never overpaid, whoever pays.
- * @param canPayPartially an in-patient may hand over part of it, or nothing at
- *        all, and carry the rest as pending. Everyone else clears it in full.
- */
-export const receivedAmountSchema = (
-    amountDue: number,
-    canPayPartially: boolean
-) =>
-    z
-        .string()
-        .trim()
-        .min(1, "Received amount is required")
-        .refine(
-            (value) => (canPayPartially ? Number(value) >= 0 : Number(value) > 0),
-            {
-                message: canPayPartially
-                    ? "Received amount cannot be negative"
-                    : "Received amount must be above 0",
-            }
-        )
-        .refine((value) => toPaise(Number(value)) <= toPaise(amountDue), {
-            message: `Received amount cannot exceed the amount due of ₹ ${amountDue.toFixed(2)}`,
-        })
-        .refine(
-            (value) =>
-                canPayPartially || toPaise(Number(value)) >= toPaise(amountDue),
-            { message: `Full payment of ₹ ${amountDue.toFixed(2)} is required` }
-        );
-
 /** First message from a schema, or "" when the value is fine. */
 export const firstError = (schema: z.ZodTypeAny, value: unknown): string => {
     const result = schema.safeParse(value);
     return result.success ? "" : result.error.issues[0]?.message ?? "";
+};
+
+/** One payment as typed on the split payment form. */
+export interface SplitPaymentInput {
+    /** Empty until a mode is picked. */
+    paymentMode: PaymentMode | "";
+    amount: string;
+    referenceNo: string;
+}
+
+export interface SplitPaymentErrors {
+    /** One entry per payment, in the same order; blank messages mean valid. */
+    rows: { paymentMode: string; amount: string; referenceNo: string }[];
+    /** Set when the payments do not add up to the bill. */
+    total: string;
+}
+
+/** Bill less the payments, in rupees. Negative when they exceed the bill. */
+export const splitRemaining = (rows: SplitPaymentInput[], amountDue: number) =>
+    (toPaise(amountDue) -
+        rows.reduce((sum, row) => sum + toPaise(Number(row.amount)), 0)) /
+    100;
+
+/**
+ * The payments taken for a bill: each one complete in itself, cash taken once,
+ * no reference used twice for the same mode, and the total never above the
+ * amount due.
+ *
+ * @param canPayPartially an in-patient may leave a balance, or hand over
+ *        nothing at all in a single payment. Everyone else has to clear the
+ *        bill to the paisa.
+ * @param allowZero whether a single payment of nothing is fine. Not when
+ *        settling, which exists to collect something.
+ */
+export const validateSplitPayments = (
+    rows: SplitPaymentInput[],
+    amountDue: number,
+    canPayPartially = false,
+    allowZero = canPayPartially
+): SplitPaymentErrors => {
+    const remaining = splitRemaining(rows, amountDue);
+    // A second payment of nothing is a mistake; a lone one is an unpaid bill.
+    const canBeZero = allowZero && rows.length === 1;
+
+    return {
+        rows: rows.map((row, index) => {
+            const earlier = rows
+                .slice(0, index)
+                .filter((other) => other.paymentMode === row.paymentMode);
+            const needsReference =
+                row.paymentMode !== "" && REFERENCE_MODES.includes(row.paymentMode);
+            const reference = row.referenceNo.trim().toLowerCase();
+
+            return {
+                paymentMode: !row.paymentMode
+                    ? "Select a payment mode"
+                    : row.paymentMode === "CASH" && earlier.length > 0
+                      ? "Cash is already added"
+                      : "",
+                // Compared in paise, so 0.001 counts as the nothing it rounds to.
+                amount: !row.amount.trim()
+                    ? "Received amount is required"
+                    : !canBeZero && toPaise(Number(row.amount)) <= 0
+                      ? "Received amount must be above 0"
+                      : "",
+                referenceNo: !needsReference
+                    ? ""
+                    : firstError(transactionIdSchema(true), row.referenceNo) ||
+                      (earlier.some(
+                          (other) => other.referenceNo.trim().toLowerCase() === reference
+                      )
+                          ? "This transaction ID is already used in another payment"
+                          : ""),
+            };
+        }),
+        total:
+            remaining > 0 && !canPayPartially
+                ? `₹ ${remaining.toFixed(2)} is still remaining`
+                : remaining < 0
+                  ? `Payments exceed the amount due by ₹ ${(-remaining).toFixed(2)}`
+                  : "",
+    };
 };
 
 /* Thin wrappers so call sites read as plain field checks. */

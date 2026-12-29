@@ -49,19 +49,69 @@ export const pendingOf = (bill: BillingRecord) => {
 };
 
 /**
- * Still owed once payments and sales returns are both counted, in whole rupees
- * like the bill itself. billing/{id} works it out as `outstandingAmount`; the
+ * Still owed once payments and sales returns are both counted. Returns are
+ * worth odd paise, so what they leave is taken in whole rupees like the bill
+ * itself; without them the balance is exact, since a payment may carry paise
+ * and the API refuses anything above what is left. billing/{id} works it out as `outstandingAmount`; the
  * list endpoint does not send it, so the same figure is derived there.
  */
-export const outstandingOf = (bill: BillingRecord) =>
-  Math.max(
+export const outstandingOf = (bill: BillingRecord) => {
+  const outstanding =
+    typeof bill.outstandingAmount === "number"
+      ? bill.outstandingAmount
+      : pendingAfterReturns(pendingOf(bill), bill);
+  const hasReturns = (bill.returnedAmount ?? returnedAmountOf(bill)) > 0;
+  return Math.max(0, hasReturns ? Math.round(outstanding) : outstanding);
+};
+
+/** A saved bill on the settle screen, with what it still owes. */
+export interface SettlingBill {
+  bill: BillingRecord;
+  pendingAmount: number;
+  /** Set when sales returns brought the pending amount down. */
+  returnAdjustment?: { returnedAmount: number; pendingBeforeReturns: number };
+  /** Payments entered but not recorded yet, after one of them failed. */
+  initialPayment?: PaymentDetails;
+}
+
+export const toSettlingBill = (bill: BillingRecord): SettlingBill => {
+  const returnedAmount = bill.returnedAmount ?? returnedAmountOf(bill);
+  return {
+    bill,
+    pendingAmount: outstandingOf(bill),
+    returnAdjustment:
+      returnedAmount > 0
+        ? { returnedAmount, pendingBeforeReturns: pendingOf(bill) }
+        : undefined,
+  };
+};
+
+/**
+ * Where a settlement stands after one of its payments failed, going by the bill
+ * as re-read. A payment whose reply was lost may still have been saved, so the
+ * new payments on the bill are counted rather than trusting the error.
+ */
+export const afterFailedSettlement = (
+  before: BillingRecord,
+  after: BillingRecord,
+  payment: PaymentDetails
+): { recorded: number; isComplete: boolean; next: SettlingBill } => {
+  const splits = payment.splits ?? [];
+  const recorded = Math.max(
     0,
-    Math.round(
-      typeof bill.outstandingAmount === "number"
-        ? bill.outstandingAmount
-        : pendingAfterReturns(pendingOf(bill), bill)
-    )
+    (after.billingPayments?.length ?? 0) - (before.billingPayments?.length ?? 0)
   );
+  const left = splits.slice(recorded);
+  const next = toSettlingBill(after);
+  return {
+    recorded,
+    isComplete: left.length === 0 || next.pendingAmount <= 0,
+    next: {
+      ...next,
+      initialPayment: left.length ? { ...payment, splits: left } : undefined,
+    },
+  };
+};
 
 /**
  * The sales returns against a saved bill, oldest first, for the invoice's

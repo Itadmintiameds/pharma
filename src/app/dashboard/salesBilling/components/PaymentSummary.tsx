@@ -33,6 +33,7 @@ import {
   type CurrentPharmacy,
 } from "@/services/PharmacyService";
 import { proxiedImageUrl } from "@/utils/imageProxy";
+import { PAYMENT_MODE_LABELS, paymentModesLabel } from "@/utils/paymentModes";
 
 interface PaymentSummaryProps {
   invoiceNo: string;
@@ -79,13 +80,6 @@ const PATIENT_TYPE_LABEL: Record<string, string> = {
   CORPORATE: "Corporate",
   BUSINESS: "Business",
   INSURANCE: "Insurance",
-};
-
-const PAYMENT_MODE_LABELS: Record<string, string> = {
-  CASH: "Cash",
-  CARD: "Card",
-  UPI: "UPI",
-  CREDIT: "Credit",
 };
 
 /** Label for the licence line, picked from the document type the pharmacy
@@ -561,11 +555,29 @@ const PaymentSummary: React.FC<PaymentSummaryProps> = ({
     },
   ];
 
+  /** The payments listed in the payment card — the saved bill's own, or the
+   *  ones being taken now while the bill is still being rung up. */
+  const paymentHistory: PaymentHistoryEntry[] = payment.history?.length
+    ? payment.history
+    : payment.splits?.length
+    ? payment.splits.map((split) => ({
+        date: billDate,
+        amount: split.amount,
+        paymentMode: split.paymentMode,
+      }))
+    : [
+        {
+          date: billDate,
+          amount: payment.amountReceived || 0,
+          paymentMode: payment.paymentMode || "CASH",
+        },
+      ];
+
   /** The three invoice facts on the left of the bill details card. */
   const BILL_FACTS = [
     { label: "Bill No", value: invoiceNo || "—" },
     { label: "Bill Date & Time", value: formatDateTime(billDate) },
-    { label: "Payment Mode", value: payment.paymentMode || "CASH" },
+    { label: "Payment Mode", value: paymentModesLabel(paymentHistory.map((p) => p.paymentMode)) },
   ];
 
   /**
@@ -602,18 +614,6 @@ const PaymentSummary: React.FC<PaymentSummaryProps> = ({
       value: totals.roundOff || 0,
     },
   ];
-
-  /** The payments listed in the payment card — the saved bill's own, or the one
-   *  being taken now while the bill is still being rung up. */
-  const paymentHistory: PaymentHistoryEntry[] = payment.history?.length
-    ? payment.history
-    : [
-        {
-          date: billDate,
-          amount: payment.amountReceived || 0,
-          paymentMode: payment.paymentMode || "CASH",
-        },
-      ];
 
   /** Sales returns against a saved bill; they come off what is owed. */
   const returnHistory = payment.returns ?? [];

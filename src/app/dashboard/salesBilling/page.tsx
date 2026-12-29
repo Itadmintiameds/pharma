@@ -29,7 +29,6 @@ import {
   BillingRecord,
   CustomerInfo,
   PaymentDetails,
-  PaymentMode,
 } from "@/types/BillingData";
 import {
   calculateBillTotals,
@@ -43,7 +42,7 @@ import {
   createBilling,
   getBillingPage,
   getBillingById,
-  settleBillingPayment,
+  settleBillingPayments,
   uploadPrescription,
 } from "@/services/BillingService";
 import {
@@ -52,23 +51,19 @@ import {
 } from "@/services/PharmacyService";
 import { returnedAmountOf } from "@/utils/salesReturnAmounts";
 import {
+  afterFailedSettlement,
   customerOf,
   loadSavedBill,
   outstandingOf,
   payableOf,
-  pendingOf,
   savedTotals,
   toBillLines,
+  toSettlingBill,
+  type SettlingBill,
 } from "./savedBill";
+import { paymentModesLabel } from "@/utils/paymentModes";
 
 type Step = "list" | "billing" | "payment" | "invoice" | "settle";
-
-const PAYMENT_MODE_LABELS: Record<PaymentMode, string> = {
-  CASH: "Cash",
-  CARD: "Card",
-  UPI: "UPI",
-  CREDIT: "Credit",
-};
 
 const STATUS_STYLES: Record<BillStatus, string> = {
   Paid: "border-success-600 bg-success-50 text-success-800",
@@ -78,7 +73,7 @@ const STATUS_STYLES: Record<BillStatus, string> = {
 
 /** A saved bill as the list needs it. */
 const toBillRecord = (bill: BillingRecord): BillRecord => {
-  const payment = bill.billingPayments?.[0];
+  const paymentModes = (bill.billingPayments ?? []).map((p) => p.paymentMode);
   return {
     billId: bill.billingId,
     invoiceNo: bill.billNo,
@@ -86,7 +81,7 @@ const toBillRecord = (bill: BillingRecord): BillRecord => {
     customerName: bill.customerName || "Walk-in Customer",
     mobileNo: bill.customerPhoneNo || "—",
     totalItems: bill.billingDetails?.length ?? 0,
-    paymentMode: payment?.paymentMode ?? "CASH",
+    paymentModes: paymentModes.length ? paymentModes : ["CASH"],
     // The bill carries the settled flag; the payments only carry balances.
     // Anything not fully PAID is still owed, so it reads as pending — unless
     // sales returns have taken off everything that was left to collect
@@ -180,12 +175,7 @@ const SalesBillingContent = () => {
   const [isLoadingBills, setIsLoadingBills] = useState(true);
   const [draft, setDraft] = useState<BillDraft>(EMPTY_DRAFT);
   /** The bill being settled, with what it still owes. */
-  const [settling, setSettling] = useState<{
-    bill: BillingRecord;
-    pendingAmount: number;
-    /** Set when sales returns brought the pending amount down. */
-    returnAdjustment?: { returnedAmount: number; pendingBeforeReturns: number };
-  } | null>(null);
+  const [settling, setSettling] = useState<SettlingBill | null>(null);
   const [summaryMode, setSummaryMode] = useState<"create" | "view" | "download">("create");
   /** "Billed by" on a bill being raised now. */
   const currentUserName = useCurrentUserName("");
@@ -239,17 +229,14 @@ const SalesBillingContent = () => {
   const openSettlePayment = async (billingId: number) => {
     try {
       const bill = await getBillingById(billingId);
-      // Sales returns against the bill come off what is still owed; the
-      // outstanding is in whole rupees, like the bill itself.
-      const pendingBeforeReturns = pendingOf(bill);
-      const returnedAmount = bill.returnedAmount ?? returnedAmountOf(bill);
-      const pending = outstandingOf(bill);
+      // Sales returns against the bill come off what is still owed.
+      const next = toSettlingBill(bill);
 
       // Nothing to collect — opening the screen would only offer an amount of
       // zero, which no payment can clear.
-      if (pending <= 0) {
+      if (next.pendingAmount <= 0) {
         showToast.info(
-          returnedAmount > 0
+          next.returnAdjustment
             ? "This bill has no pending amount — sales returns have covered it."
             : "This bill has no pending amount."
         );
@@ -257,12 +244,7 @@ const SalesBillingContent = () => {
         return;
       }
 
-      setSettling({
-        bill,
-        pendingAmount: pending,
-        returnAdjustment:
-          returnedAmount > 0 ? { returnedAmount, pendingBeforeReturns } : undefined,
-      });
+      setSettling(next);
       setStep("settle");
     } catch (err) {
       showToast.error(
@@ -378,9 +360,9 @@ const SalesBillingContent = () => {
     },
     { accessorKey: "totalItems", header: "Items" },
     {
-      accessorKey: "paymentMode",
+      accessorKey: "paymentModes",
       header: "Payment Mode",
-      cell: ({ row }) => PAYMENT_MODE_LABELS[row.original.paymentMode],
+      cell: ({ row }) => paymentModesLabel(row.original.paymentModes),
     },
     {
       accessorKey: "status",
@@ -462,6 +444,57 @@ const SalesBillingContent = () => {
     },
   ];
 
+  /**
+   * Records the payments entered on the settle screen. If one fails, the bill is
+   * re-read and the screen keeps only what was not recorded, so trying again
+   * never repeats a payment that went through.
+   */
+  const settleBill = async (bill: BillingRecord, payment: PaymentDetails) => {
+    const closeSettle = () => {
+      setSettling(null);
+      loadBills();
+      setStep("list");
+    };
+
+    const { error } = await settleBillingPayments(
+      bill.billingId,
+      payment.splits ?? []
+    );
+    if (!error) {
+      showToast.success("Payment recorded.");
+      closeSettle();
+      return;
+    }
+
+    try {
+      const result = afterFailedSettlement(
+        bill,
+        await getBillingById(bill.billingId),
+        payment
+      );
+      if (result.isComplete) {
+        showToast.success("Payment recorded.");
+        closeSettle();
+        return;
+      }
+      showToast.error(
+        result.recorded > 0
+          ? `${result.recorded} of ${payment.splits?.length} payments recorded. ₹ ${formatAmount(
+              result.next.pendingAmount
+            )} is still pending: ${error.message}`
+          : error.message
+      );
+      if (result.recorded > 0) setSettling(result.next);
+    } catch (err) {
+      // What was saved is unknown, so the form must not be sent again as is.
+      console.error("Failed to re-read the bill after a failed payment:", err);
+      showToast.error(
+        "The payment could not be confirmed. Check the bill's pending amount before trying again."
+      );
+      closeSettle();
+    }
+  };
+
   const startNewBill = () => {
     setDraft(EMPTY_DRAFT);
     setSummaryMode("create");
@@ -514,6 +547,7 @@ const SalesBillingContent = () => {
         customer={draft.customer}
         lines={draft.lines}
         totals={totals}
+        initialPayment={draft.payment}
         onBack={() => setStep("billing")}
         onGenerateInvoice={(payment) => {
           // Nothing is saved yet — the invoice screen previews the bill and
@@ -536,7 +570,10 @@ const SalesBillingContent = () => {
     const settleLines = toBillLines(bill);
     return (
       <BillingPayment
+        // Starts afresh once some of the payments have been recorded.
+        key={bill.billingPayments?.length ?? 0}
         mode="settle"
+        initialPayment={settling.initialPayment}
         billNo={bill.billNo}
         pendingAmount={settling.pendingAmount}
         returnAdjustment={settling.returnAdjustment}
@@ -547,25 +584,7 @@ const SalesBillingContent = () => {
           setSettling(null);
           setStep("list");
         }}
-        onGenerateInvoice={async (payment) => {
-          try {
-            await settleBillingPayment(bill.billingId, {
-              paymentMode: payment.paymentMode,
-              transactionId: payment.referenceNo || null,
-              receivedAmount: payment.amountReceived,
-            });
-            showToast.success("Payment recorded.");
-          } catch (err) {
-            showToast.error(
-              err instanceof Error ? err.message : "Failed to record the payment."
-            );
-            return;
-          }
-
-          setSettling(null);
-          loadBills();
-          setStep("list");
-        }}
+        onGenerateInvoice={(payment) => settleBill(bill, payment)}
       />
     );
   }
